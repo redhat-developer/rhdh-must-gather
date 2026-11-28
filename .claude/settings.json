@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_FILE_PATH\"; case \"$f\" in *.sh|*/collection-scripts/*|*/hack/*) bash -n \"$f\" || exit 2 ;; esac; exit 0"
+          }
+        ]
+      }
+    ]
+  }
+}
