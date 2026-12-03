@@ -8,7 +8,7 @@ toolchain go1.27.4
 // cut, where it preserves their GODEBUG-gated behaviour if the go directive is
 // later raised for a security fix. Update it together with the go directive, on
 // the main branch only.
-godebug default=go1.26
+godebug default=go1.27
 
 require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
