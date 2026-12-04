@@ -426,8 +426,8 @@ var omitPatterns = []string{
 // configYAML is the must-gather-clean config for RHDH gathers.
 // It obfuscates only. It does not omit ConfigMaps or Secrets: those resources
 // are the diagnostic payload, and secret values are already redacted.
-// Node V8 heap snapshot and Go pprof gzipped protobufs are omitted because 
-// they are large binary blobs that would cause must-gather-clean 
+// Node V8 heap snapshot and Go pprof gzipped protobufs are omitted because
+// they are large binary blobs that would cause must-gather-clean
 // to OOM or time out.
 func configYAML(domains []string) string {
 	var b strings.Builder
