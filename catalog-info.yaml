@@ -1,0 +1,14 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: rhdh-must-gather
+  title: RHDH Must-Gather
+  description: Collects RHDH diagnostics from Helm-based and Operator-managed deployments.
+  annotations:
+    github.com/project-slug: redhat-developer/rhdh-must-gather
+    backstage.io/source-location: url:https://github.com/redhat-developer/rhdh-must-gather/
+spec:
+  type: tool
+  lifecycle: production
+  owner: group:default/rhdh-installs-team
+  system: rhdh
