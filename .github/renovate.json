@@ -12,12 +12,9 @@
   "labels": [
     "kind/dependency upgrade"
   ],
-  "baseBranchPatterns": [
-    "main",
-    "/^release-.*/"
-  ],
+  "baseBranchPatterns": ["main", "/^release-.*/"],
   "constraints": {
-    "go": "1.27"
+    "go": "1.26"
   },
   "postUpdateOptions": [
     "gomodTidy"
@@ -25,12 +22,8 @@
   "packageRules": [
     {
       "description": "Disable major updates on release branches",
-      "matchBaseBranches": [
-        "/^release-.*/"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
+      "matchBaseBranches": ["/^release-.*/"],
+      "matchUpdateTypes": ["major"],
       "enabled": false
     },
     {
@@ -157,34 +150,15 @@
     },
     {
       "description": "Disable routine updates for indirect Go deps; vulnerability alerts handle CVE-only updates separately",
-      "matchManagers": [
-        "gomod"
-      ],
-      "matchDepTypes": [
-        "indirect"
-      ],
-      "matchUpdateTypes": [
-        "major",
-        "minor",
-        "patch",
-        "pin",
-        "pinDigest",
-        "digest",
-        "lockFileMaintenance",
-        "rollback",
-        "replacement",
-        "bump"
-      ],
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "matchUpdateTypes": ["major", "minor", "patch", "pin", "pinDigest", "digest", "lockFileMaintenance", "rollback", "replacement", "bump"],
       "enabled": false
     },
     {
       "description": "Disable Containerfile updates on release-1.10; rpm lockfile requires internal RH repos not reachable by Renovate/CI. The weekly maintenance script and rhdh-base-images skill handle these updates instead.",
-      "matchBaseBranches": [
-        "release-1.10"
-      ],
-      "matchDatasources": [
-        "docker"
-      ],
+      "matchBaseBranches": ["release-1.10"],
+      "matchDatasources": ["docker"],
       "enabled": false
     }
   ],
@@ -198,9 +172,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": [
-        "/^Makefile$/"
-      ],
+      "managerFilePatterns": ["/^Makefile$/"],
       "matchStrings": [
         "# renovate: datasource=docker depName=(?<depName>\\S+)\\nHERMETO_IMAGE \\?= \\S+:(?<currentValue>\\S+)"
       ],
@@ -209,9 +181,7 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": [
-        "/^\\.github/workflows/.*\\.ya?ml$/"
-      ],
+      "managerFilePatterns": ["/^\\.github/workflows/.*\\.ya?ml$/"],
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=github-releases\\s+depName=(?<depName>\\S+)\\n\\s+RPM_LOCKFILE_PROTOTYPE_VERSION:\\s*(?<currentValue>v\\S+)"
       ],
