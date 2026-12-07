@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -383,7 +384,7 @@ func fetchPprofArtifact(ctx context.Context, client *http.Client, url, dest stri
 }
 
 // validatePprofPayload rejects empty bodies and, for binary artifacts, anything
-// that is not gzip (magic 0x1f 0x8b). Go's pprof WriteTo emits gzip protobuf
+// that is not a complete gzip stream. Go's pprof WriteTo emits gzip protobuf
 // with empty Content-Encoding, so http.Client does not auto-decompress.
 func validatePprofPayload(path string, binary bool) error {
 	fi, err := os.Stat(path)
@@ -403,12 +404,17 @@ func validatePprofPayload(path string, binary bool) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	var magic [2]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil {
-		return fmt.Errorf("reading gzip header: %w", err)
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("invalid gzip pprof data: %w", err)
 	}
-	if magic[0] != 0x1f || magic[1] != 0x8b {
-		return errors.New("response is not gzip-compressed pprof data")
+	defer func() { _ = zr.Close() }()
+
+	if _, err := io.Copy(io.Discard, zr); err != nil {
+		return fmt.Errorf("truncated or corrupt gzip pprof data: %w", err)
+	}
+	if err := zr.Close(); err != nil {
+		return fmt.Errorf("truncated or corrupt gzip pprof data: %w", err)
 	}
 	return nil
 }

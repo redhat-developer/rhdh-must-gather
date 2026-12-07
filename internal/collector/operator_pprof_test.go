@@ -1,6 +1,8 @@
 package collector
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -60,7 +62,11 @@ func operatorPod(ns, name, addr string) *corev1.Pod {
 }
 
 func gzipProfile() []byte {
-	return []byte{0x1f, 0x8b, 0x08, 0x00, 'p', 'p', 'r', 'o', 'f'}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write([]byte("pprof-test-payload"))
+	_ = zw.Close()
+	return buf.Bytes()
 }
 
 func stubOperatorPortForward(t *testing.T, port int) {
@@ -217,6 +223,14 @@ func TestValidatePprofPayload(t *testing.T) {
 	}
 	if err := validatePprofPayload(write("goroutine.txt", []byte("not gzip")), false); err != nil {
 		t.Errorf("text payload rejected: %v", err)
+	}
+
+	trunc := gzipProfile()
+	if len(trunc) > 4 {
+		trunc = trunc[:4]
+	}
+	if err := validatePprofPayload(write("trunc.gz", trunc), true); err == nil {
+		t.Error("truncated gzip accepted")
 	}
 }
 
