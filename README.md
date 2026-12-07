@@ -101,6 +101,7 @@ For running in airgapped environments (partially or fully disconnected), see [di
 | `MUST_GATHER_SINCE`      | -               | Relative time for log collection (e.g., "2h", "30m")   |
 | `MUST_GATHER_SINCE_TIME` | -               | Absolute timestamp for log collection (RFC3339)        |
 | `HEAP_DUMP_TIMEOUT`      | `600`           | Timeout for heap dump collection in seconds            |
+| `OPERATOR_PPROF_TIMEOUT` | `60`            | Timeout for operator Go pprof collection in seconds    |
 | `HEAP_DUMP_BUFFER_SIZE`  | `16777216`      | WebSocket buffer size in bytes (16MB) for inspector method |
 | `HEAP_DUMP_REMOTE_DIR`   | `/tmp`          | Directory in container for heap dumps (SIGUSR2 method) |
 | `RHDH_OBFUSCATE_DOMAINS` | -               | Extra comma-separated domain names to obfuscate when discovery misses them |
@@ -156,8 +157,9 @@ Usage: ./must_gather [params...]
                                 docs/secret-collection-and-sanitization.md.
 
   > Diagnostic and Troubleshooting Options:
-  --with-heap-dumps             Collect heap dumps from running backstage-backend processes (opt-in, disabled by default)
+  --with-heap-dumps             Collect heap dumps from running backstage-backend processes and Go pprof profiles from the RHDH operator (opt-in, disabled by default)
                                 Heap dumps are collected immediately after pod logs for each deployment/CR
+                                Operator pprof reequires PPROF_BIND_ADDRESS on the operator; when unset, collection is skipped with guidance written to the output
                                 Useful for troubleshooting memory leaks and performance issues
                                 
                                 IMPORTANT: Requires NODE_OPTIONS environment variable to be set on the backstage-backend RHDH container:
@@ -236,7 +238,7 @@ Usage: ./must_gather [params...]
 |------|-------------|----------|
 | `--cluster-info` | Collect cluster-wide diagnostic information | For comprehensive cluster analysis |
 | `--with-secrets` | Include Kubernetes Secrets (sanitized) | For detailed troubleshooting requiring secret metadata |
-| `--with-heap-dumps` | Collect heap dumps from backstage-backend containers | For memory leak investigation and performance analysis |
+| `--with-heap-dumps` | Collect heap dumps from backstage-backend containers and Go pprof from the RHDH operator | For memory leak investigation and performance analysis |
 
 **Examples:**
 - `--with-heap-dumps` - Collect heap dumps for all backstage-backend pods
@@ -492,7 +494,20 @@ Usage: ./must_gather [params...]
     │   │   ├── [deployment-selector].yaml
     │   │   └── [deployment-selector].describe.txt
     │   ├── logs.txt               # Operator logs
-    │   └── logs-previous.txt      # Operator logs (previous instances)
+    │   ├── logs-previous.txt      # Operator logs (previous instances)
+    │   └── pprof/                 # Go pprof profiles (if --with-heap-dumps used)
+    │       ├── deployment.yaml
+    │       ├── list-pods.txt      # Only if listing pods failed
+    │       ├── no-pods.txt        # Only if no running operator pod
+    │       └── pod=[pod-name]/
+    │           ├── pod-spec.yaml
+    │           ├── pprof.log
+    │           ├── pprof-analysis.txt       # Full success only
+    │           ├── pprof-not-enabled.txt    # Env unset on Deployment and Pod
+    │           ├── collection-failed.txt    # Configured but unreachable / invalid / partial
+    │           ├── operator-heap.pb.gz
+    │           ├── operator-allocs.pb.gz
+    │           └── operator-goroutine.txt
     └── backstage-crs/              # Backstage Custom Resources
         ├── all-backstage-crs.txt   # List of all Backstage CRs
         └── ns=[cr-namespace]/      # Per-CR-namespace data (where Backstage CRs are deployed)
