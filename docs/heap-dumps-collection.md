@@ -151,8 +151,7 @@ When `--with-heap-dumps` is set, must-gather also collects Go pprof profiles fro
 | `/debug/pprof/allocs` | `operator-allocs.pb.gz` |
 | `/debug/pprof/goroutine?debug=2` | `operator-goroutine.txt` |
 
-**Enable pprof on the operator** (requires an operator image with `PPROF_BIND_ADDRESS` support, RHIDP-15222 / rhdh-operator PR #4249):
-
+**Enable pprof on the operator** (requires an operator image with `PPROF_BIND_ADDRESS` support)
 ```bash
 # OLM — set env on the Subscription (OLM reverts bare Deployment edits)
 oc -n rhdh-operator edit subscription <subscription-name>
@@ -190,7 +189,8 @@ less operator-goroutine.txt
 ```
 
 **Notes:**
-- Timeout: `OPERATOR_PPROF_TIMEOUT` (default `60` seconds).
+
+- Timeout: `OPERATOR_PPROF_TIMEOUT` (default `60` seconds) applies per HTTP request (probe and each profile), not as one budget for the whole operator collection.
 - Not filtered by `--heap-dump-instances`; skipped entirely by `--without-operator`.
 - `--namespaces` does **not** exclude operator pprof when cluster-scoped Deployment listing works (the operator is discovered cluster-wide).
 - RBAC: Helm chart needs `gather.heapDump.enabled=true` for `pods/portforward`. `oc adm must-gather` usually already allows port-forward.
@@ -359,7 +359,7 @@ The following environment variables can be used to configure heap dump collectio
 | `HEAP_DUMP_BUFFER_SIZE` | `16777216` | WebSocket buffer size in bytes (16MB) for inspector method |
 | `HEAP_DUMP_REMOTE_DIR` | `/tmp` | Directory in container where heap dumps are written |
 | `HEAP_DUMP_SIGUSR2_STABLE_SECONDS` | `150` | For SIGUSR2 method: seconds the file size must be stable before considering it complete |
-| `OPERATOR_PPROF_TIMEOUT` | `60` | Timeout in seconds for operator Go pprof collection |
+| `OPERATOR_PPROF_TIMEOUT` | `60` | Per-request timeout (seconds) for operator Go pprof HTTP calls (probe and each profile) |
 
 For very large heaps that take longer than 10 minutes to serialize, you can increase the timeout:
 

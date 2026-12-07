@@ -152,7 +152,7 @@ func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 		log.Warn("Heap snapshots block the Node.js event loop. Pods with short liveness probe timeouts may restart.")
 		log.Warn("Consider increasing failureThreshold or timeoutSeconds on liveness probes before collecting.")
 		pprofTimeout := getEnvDefault("OPERATOR_PPROF_TIMEOUT", "60")
-		log.Info("Operator Go pprof: timeout %ss; requires PPROF_BIND_ADDRESS on the operator (skipped with guidance when unset).", pprofTimeout)
+		log.Info("Operator Go pprof: per-request timeout %ss; requires PPROF_BIND_ADDRESS on the operator (skipped with guidance when unset).", pprofTimeout)
 	}
 	if len(collectorCfg.TargetNamespaces) > 0 {
 		log.Info("Limiting collection to namespaces: %s", strings.Join(collectorCfg.TargetNamespaces, ", "))

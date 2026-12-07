@@ -101,7 +101,7 @@ For running in airgapped environments (partially or fully disconnected), see [di
 | `MUST_GATHER_SINCE`      | -               | Relative time for log collection (e.g., "2h", "30m")   |
 | `MUST_GATHER_SINCE_TIME` | -               | Absolute timestamp for log collection (RFC3339)        |
 | `HEAP_DUMP_TIMEOUT`      | `600`           | Timeout for heap dump collection in seconds            |
-| `OPERATOR_PPROF_TIMEOUT` | `60`            | Timeout for operator Go pprof collection in seconds    |
+| `OPERATOR_PPROF_TIMEOUT` | `60`            | Per-request timeout (seconds) for operator Go pprof HTTP calls (probe and each profile)    |
 | `HEAP_DUMP_BUFFER_SIZE`  | `16777216`      | WebSocket buffer size in bytes (16MB) for inspector method |
 | `HEAP_DUMP_REMOTE_DIR`   | `/tmp`          | Directory in container for heap dumps (SIGUSR2 method) |
 | `RHDH_OBFUSCATE_DOMAINS` | -               | Extra comma-separated domain names to obfuscate when discovery misses them |
