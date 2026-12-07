@@ -183,10 +183,17 @@ operator/ns=rhdh-operator/pprof/
 **Analyze:**
 
 ```bash
+# -top lists memory holders largest → smallest (text table)
 go tool pprof -top operator-heap.pb.gz
+# Same listing, but force the in-use space sample (useful on heap profiles)
+go tool pprof -top -sample_index=inuse_space operator-heap.pb.gz
+# Interactive web UI (flame graph / graph views of the same holders)
 go tool pprof -http=:8080 operator-heap.pb.gz
 less operator-goroutine.txt
 ```
+
+Other listing modes include `-list <regex>` (source lines for matching functions)
+and `-peek <regex>` (callers/callees). See `go tool pprof -help` for the full set.
 
 **Notes:**
 
