@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -301,6 +302,49 @@ func TestProbePprof(t *testing.T) {
 		defer srv.Close()
 		if err := probePprof(context.Background(), srv.Client(), srv.URL); err == nil {
 			t.Error("probePprof() accepted a 500 response")
+		}
+	})
+}
+
+func TestPprofClientRejectsRedirects(t *testing.T) {
+	hit := false
+	dest := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hit = true
+	}))
+	t.Cleanup(dest.Close)
+
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, dest.URL+"/debug/pprof/", http.StatusFound)
+	}))
+	t.Cleanup(src.Close)
+
+	client := newPprofHTTPClient(5 * time.Second)
+
+	t.Run("probePprof", func(t *testing.T) {
+		hit = false
+		err := probePprof(context.Background(), client, src.URL)
+		if err == nil {
+			t.Fatal("expected redirect to fail probe")
+		}
+		if !strings.Contains(err.Error(), "redirect") {
+			t.Fatalf("expected redirect error, got: %v", err)
+		}
+		if hit {
+			t.Fatal("redirect destination was contacted")
+		}
+	})
+	t.Run("fetchPprofArtifact", func(t *testing.T) {
+		hit = false
+		destFile := filepath.Join(t.TempDir(), "operator-heap.pb.gz")
+		err := fetchPprofArtifact(context.Background(), client, src.URL+"/debug/pprof/heap", destFile, true)
+		if err == nil {
+			t.Fatal("expected redirect to fail fetch")
+		}
+		if !strings.Contains(err.Error(), "redirect") {
+			t.Fatalf("expected redirect error, got: %v", err)
+		}
+		if hit {
+			t.Fatal("redirect destination was contacted")
 		}
 	})
 }

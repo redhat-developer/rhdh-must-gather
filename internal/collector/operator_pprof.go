@@ -53,6 +53,15 @@ func operatorPprofTimeout() time.Duration {
 	return operatorPprofDefaultTimeout * time.Second
 }
 
+func newPprofHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("pprof redirects are not followed")
+		},
+	}
+}
+
 // normalizePprofAddress treats controller-runtime's "0" as disabled.
 func normalizePprofAddress(addr string) string {
 	addr = strings.TrimSpace(addr)
@@ -270,7 +279,7 @@ func (o *Operator) collectOperatorPprofFromPod(ctx context.Context, cfg *Config,
 	}
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", localPort)
-	client := &http.Client{Timeout: timeout}
+	client := newPprofHTTPClient(timeout)
 	defer client.CloseIdleConnections()
 
 	if err := probePprof(ctx, client, baseURL); err != nil {
