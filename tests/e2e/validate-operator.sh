@@ -155,7 +155,10 @@ if [ "$EXPECT_PPROF" = true ]; then
     else
         pprof_pods=("$pprof_base"/pod=*)
         if [ ! -d "${pprof_pods[0]}" ]; then
-            if [ -f "$pprof_base/no-pods.txt" ]; then
+            if [ "$WITH_PPROF" = true ]; then
+                log_error "✗ strict pprof mode requires a running operator pod with profiles; found none under $pprof_base"
+                ERRORS=$((ERRORS + 1))
+            elif [ -f "$pprof_base/no-pods.txt" ]; then
                 log_info "○ pprof skipped: no running operator pods"
             else
                 log_error "✗ pprof directory has no pod data and no no-pods.txt"
