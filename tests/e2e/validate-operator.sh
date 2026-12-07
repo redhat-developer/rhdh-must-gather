@@ -10,6 +10,8 @@
 #                                   - ns: namespace where the CR was deployed
 #                                   - name: name of the Backstage CR
 #                                   - replicas: expected number of replicas
+#   --expect-pprof                  Assert operator pprof outcome under operator/ns=rhdh-operator/pprof
+#   --with-pprof                    Require successful profiles (strict); implies --expect-pprof
 #
 # Exit codes:
 #   0 - All validations passed
@@ -25,6 +27,8 @@ source "$SCRIPT_DIR/lib/test-utils.sh"
 MODE=""
 OUTPUT_DIR=""
 declare -a CR_SPECS=()
+EXPECT_PPROF=false
+WITH_PPROF=false
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -40,6 +44,15 @@ while [[ $# -gt 0 ]]; do
         --cr)
             CR_SPECS+=("$2")
             shift 2
+            ;;
+        --expect-pprof)
+            EXPECT_PPROF=true
+            shift
+            ;;
+        --with-pprof)
+            WITH_PPROF=true
+            EXPECT_PPROF=true
+            shift
             ;;
         *)
             log_error "Unknown option: $1"
@@ -128,6 +141,67 @@ if [ -d "$operator_ns_dir" ]; then
 else
     log_error "✗ Operator namespace directory not found at $operator_ns_dir"
     ((ERRORS++))
+fi
+
+# --- Validate operator Go pprof collection ---
+if [ "$EXPECT_PPROF" = true ]; then
+    log_info ""
+    log_info "--- Validating operator Go pprof collection ---"
+    pprof_base="$OUTPUT_DIR/operator/ns=rhdh-operator/pprof"
+
+    if [ ! -d "$pprof_base" ]; then
+        log_error "✗ Operator pprof directory not found at $pprof_base"
+        ERRORS=$((ERRORS + 1))
+    else
+        pprof_pods=("$pprof_base"/pod=*)
+        if [ ! -d "${pprof_pods[0]}" ]; then
+            if [ -f "$pprof_base/no-pods.txt" ]; then
+                log_info "○ pprof skipped: no running operator pods"
+            else
+                log_error "✗ pprof directory has no pod data and no no-pods.txt"
+                ERRORS=$((ERRORS + 1))
+            fi
+        else
+            for pod_dir in "${pprof_pods[@]}"; do
+                [ -d "$pod_dir" ] || continue
+                pod_name=$(basename "$pod_dir")
+                if [ "$WITH_PPROF" = true ]; then
+                    check_file_not_empty "$pod_dir/operator-heap.pb.gz" "operator heap profile in $pod_name"
+                    check_file_not_empty "$pod_dir/operator-allocs.pb.gz" "operator allocs profile in $pod_name"
+                    check_file_not_empty "$pod_dir/operator-goroutine.txt" "operator goroutine dump in $pod_name"
+                    if [ -f "$pod_dir/operator-heap.pb.gz" ] && ! gzip -t "$pod_dir/operator-heap.pb.gz" 2>/dev/null; then
+                        log_error "✗ operator-heap.pb.gz is not valid gzip in $pod_name"
+                        ERRORS=$((ERRORS + 1))
+                    fi
+                    if [ -f "$pod_dir/operator-allocs.pb.gz" ] && ! gzip -t "$pod_dir/operator-allocs.pb.gz" 2>/dev/null; then
+                        log_error "✗ operator-allocs.pb.gz is not valid gzip in $pod_name"
+                        ERRORS=$((ERRORS + 1))
+                    fi
+                    if [ -f "$pod_dir/operator-goroutine.txt" ] && ! grep -q "goroutine" "$pod_dir/operator-goroutine.txt"; then
+                        log_error "✗ operator-goroutine.txt does not look like a debug=2 dump in $pod_name"
+                        ERRORS=$((ERRORS + 1))
+                    fi
+                    if command -v go >/dev/null 2>&1 && [ -f "$pod_dir/operator-heap.pb.gz" ]; then
+                        if ! go tool pprof -top "$pod_dir/operator-heap.pb.gz" >/dev/null 2>&1; then
+                            log_error "✗ go tool pprof cannot open operator-heap.pb.gz in $pod_name"
+                            ERRORS=$((ERRORS + 1))
+                        else
+                            log_info "✓ go tool pprof opened operator-heap.pb.gz in $pod_name"
+                        fi
+                    fi
+                else
+                    if [ -f "$pod_dir/operator-heap.pb.gz" ] \
+                        || [ -f "$pod_dir/pprof-not-enabled.txt" ] \
+                        || [ -f "$pod_dir/collection-failed.txt" ]; then
+                        log_info "✓ pprof outcome recorded for $pod_name"
+                    else
+                        log_error "✗ no pprof profiles or guidance files in $pod_name"
+                        ERRORS=$((ERRORS + 1))
+                    fi
+                fi
+            done
+        fi
+    fi
 fi
 
 # --- Validate each Backstage CR ---
