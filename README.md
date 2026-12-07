@@ -159,7 +159,7 @@ Usage: ./must_gather [params...]
   > Diagnostic and Troubleshooting Options:
   --with-heap-dumps             Collect heap dumps from running backstage-backend processes and Go pprof profiles from the RHDH operator (opt-in, disabled by default)
                                 Heap dumps are collected immediately after pod logs for each deployment/CR
-                                Operator pprof reequires PPROF_BIND_ADDRESS on the operator; when unset, collection is skipped with guidance written to the output
+                                Operator pprof requires PPROF_BIND_ADDRESS on the operator; when unset, collection is skipped with guidance written to the output
                                 Useful for troubleshooting memory leaks and performance issues
                                 
                                 IMPORTANT: Requires NODE_OPTIONS environment variable to be set on the backstage-backend RHDH container:
