@@ -1,8 +1,8 @@
 package collector
 
 import (
-	"context"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +31,7 @@ const (
 )
 
 // Test seam: unit tests substitute a local httptest for the SPDY forwarder.
-var pprofStartPortForward = startPortForward
+var pprofStartPortForward = startOperatorPprofPortForward
 
 type pprofArtifact struct {
 	file   string
@@ -52,6 +52,26 @@ func operatorPprofTimeout() time.Duration {
 		}
 	}
 	return operatorPprofDefaultTimeout * time.Second
+}
+
+// startOperatorPprofPortForward starts a port-forward to the operator's pprof
+// port and waits until it is ready. It returns the OS-assigned local port so
+// sequential replicas never contend for the same local port and any valid
+// remote port works.
+func startOperatorPprofPortForward(cfg *Config, ns, pod string, remotePort int, stopCh chan struct{}, logFile string) (int, error) {
+	readyCh := make(chan struct{})
+	fw, err := startPortForward(cfg, ns, pod, remotePort, stopCh, readyCh, logFile)
+	if err != nil {
+		return 0, err
+	}
+
+	select {
+	case <-readyCh:
+	case <-time.After(operatorPprofReadyWait):
+		return 0, fmt.Errorf("port-forward did not become ready within %s", operatorPprofReadyWait)
+	}
+
+	return forwardedLocalPort(fw)
 }
 
 func newPprofHTTPClient(timeout time.Duration) *http.Client {
@@ -251,15 +271,8 @@ func (o *Operator) collectOperatorPprofFromPod(ctx context.Context, cfg *Config,
 
 	timeout := operatorPprofTimeout()
 	stopCh := make(chan struct{})
-	readyCh := make(chan struct{})
-	localPort, _, err := pprofStartPortForward(cfg, ns, pod.Name, remotePort, stopCh, readyCh, logFile)
-	if err != nil {
-		appendLog(logFile, "Failed to start port-forward: %v\n", err)
-		log.Warn("Failed to port-forward to operator pod %s/%s: %v", ns, pod.Name, err)
-		_ = os.WriteFile(filepath.Join(podDir, "collection-failed.txt"),
-			[]byte(operatorPprofFailureText(ns, pod.Name, remotePort, depAddr, podAddr, err.Error())), 0o644)
-		return
-	}
+	// Close stopCh on every exit path, including when startOperatorPprofPortForward
+	// starts the forwarder but then fails waiting for ready / reading the local port.
 	defer func() {
 		select {
 		case <-stopCh:
@@ -267,15 +280,12 @@ func (o *Operator) collectOperatorPprofFromPod(ctx context.Context, cfg *Config,
 			close(stopCh)
 		}
 	}()
-
-	select {
-	case <-readyCh:
-	case <-time.After(operatorPprofReadyWait):
-		appendLog(logFile, "Timeout waiting for port-forward to be ready\n")
-		log.Warn("Port-forward to operator pod %s/%s not ready after %s", ns, pod.Name, operatorPprofReadyWait)
+	localPort, err := pprofStartPortForward(cfg, ns, pod.Name, remotePort, stopCh, logFile)
+	if err != nil {
+		appendLog(logFile, "Failed to start port-forward: %v\n", err)
+		log.Warn("Failed to port-forward to operator pod %s/%s: %v", ns, pod.Name, err)
 		_ = os.WriteFile(filepath.Join(podDir, "collection-failed.txt"),
-			[]byte(operatorPprofFailureText(ns, pod.Name, remotePort, depAddr, podAddr,
-				"port-forward did not become ready")), 0o644)
+			[]byte(operatorPprofFailureText(ns, pod.Name, remotePort, depAddr, podAddr, err.Error())), 0o644)
 		return
 	}
 

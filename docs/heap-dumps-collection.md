@@ -197,7 +197,7 @@ and `-peek <regex>` (callers/callees). See `go tool pprof -help` for the full se
 
 **Notes:**
 
-- Timeout: `OPERATOR_PPROF_TIMEOUT` (default `60` seconds) applies per HTTP request (probe and each profile), not as one budget for the whole operator collection.
+- Timeout: `OPERATOR_PPROF_TIMEOUT` (default `60` seconds) applies per profile request, not as one budget for the whole operator collection. The readiness probe uses the shorter of this value and 10 seconds.
 - Not filtered by `--heap-dump-instances`; skipped entirely by `--without-operator`.
 - `--namespaces` does **not** exclude operator pprof when cluster-scoped Deployment listing works (the operator is discovered cluster-wide).
 - RBAC: Helm chart needs `gather.heapDump.enabled=true` for `pods/portforward`. `oc adm must-gather` usually already allows port-forward.
@@ -366,7 +366,7 @@ The following environment variables can be used to configure heap dump collectio
 | `HEAP_DUMP_BUFFER_SIZE` | `16777216` | WebSocket buffer size in bytes (16MB) for inspector method |
 | `HEAP_DUMP_REMOTE_DIR` | `/tmp` | Directory in container where heap dumps are written |
 | `HEAP_DUMP_SIGUSR2_STABLE_SECONDS` | `150` | For SIGUSR2 method: seconds the file size must be stable before considering it complete |
-| `OPERATOR_PPROF_TIMEOUT` | `60` | Per-request timeout (seconds) for operator Go pprof HTTP calls (probe and each profile) |
+| `OPERATOR_PPROF_TIMEOUT` | `60` | Per-request timeout (seconds) for operator Go pprof profiles; the readiness probe is capped at 10s |
 
 For very large heaps that take longer than 10 minutes to serialize, you can increase the timeout:
 

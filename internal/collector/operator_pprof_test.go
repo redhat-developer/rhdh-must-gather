@@ -15,7 +15,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/portforward"
 )
 
 func newPprofTestConfig(t *testing.T, basePath string, opts ...testConfigOption) *Config {
@@ -72,9 +71,8 @@ func gzipProfile() []byte {
 func stubOperatorPortForward(t *testing.T, port int) {
 	t.Helper()
 	old := pprofStartPortForward
-	pprofStartPortForward = func(_ *Config, _, _ string, _ int, _, readyCh chan struct{}, _ string) (int, *portforward.PortForwarder, error) {
-		close(readyCh)
-		return port, nil, nil
+	pprofStartPortForward = func(_ *Config, _, _ string, _ int, _ chan struct{}, _ string) (int, error) {
+		return port, nil
 	}
 	t.Cleanup(func() { pprofStartPortForward = old })
 }
@@ -225,12 +223,28 @@ func TestValidatePprofPayload(t *testing.T) {
 		t.Errorf("text payload rejected: %v", err)
 	}
 
-	trunc := gzipProfile()
-	if len(trunc) > 4 {
-		trunc = trunc[:4]
+	// A truncated header is rejected by gzip.NewReader before the payload is
+	// read.
+	truncHeader := gzipProfile()
+	if len(truncHeader) > 4 {
+		truncHeader = truncHeader[:4]
 	}
-	if err := validatePprofPayload(write("trunc.gz", trunc), true); err == nil {
-		t.Error("truncated gzip accepted")
+	if err := validatePprofPayload(write("trunc-header.gz", truncHeader), true); err == nil {
+		t.Error("truncated gzip header accepted")
+	}
+
+	// Removing the final trailer byte leaves a valid gzip header and body, so
+	// gzip.NewReader accepts it. This exercises the full-stream read that
+	// catches a missing trailer instead of failing during header parsing.
+	missingTrailer := gzipProfile()
+	missingTrailer = missingTrailer[:len(missingTrailer)-1]
+	zr, err := gzip.NewReader(bytes.NewReader(missingTrailer))
+	if err != nil {
+		t.Fatalf("missing-trailer fixture does not parse as gzip: %v", err)
+	}
+	_ = zr.Close()
+	if err := validatePprofPayload(write("trunc-trailer.gz", missingTrailer), true); err == nil {
+		t.Error("gzip with a missing trailer accepted")
 	}
 }
 
