@@ -202,6 +202,25 @@ and `-peek <regex>` (callers/callees). See `go tool pprof -help` for the full se
 - `--namespaces` does **not** exclude operator pprof when cluster-scoped Deployment listing works (the operator is discovered cluster-wide).
 - RBAC: Helm chart needs `gather.heapDump.enabled=true` for `pods/portforward`. `oc adm must-gather` usually already allows port-forward.
 
+### End-to-end example
+
+Enable the endpoint on the Subscription. The operator reads `PPROF_BIND_ADDRESS` only at startup.
+
+```bash
+oc -n rhdh-operator edit subscription rhdh
+# under spec.config.env:
+#   - name: PPROF_BIND_ADDRESS
+#     value: "127.0.0.1:6060"
+```
+
+Wait until the new pod is Running, then collect and open the profile:
+
+```bash
+oc adm must-gather --image=quay.io/rhdh-community/rhdh-must-gather -- /usr/bin/gather --with-heap-dumps
+gzip -t operator/ns=rhdh-operator/pprof/pod=*/operator-heap.pb.gz
+go tool pprof -top operator/ns=rhdh-operator/pprof/pod=*/operator-heap.pb.gz
+```
+
 ### Heap Dump Files
 
 Heap dumps are saved as `.heapsnapshot` files within each deployment/CR directory, right alongside the logs:
