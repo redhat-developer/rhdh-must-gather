@@ -217,6 +217,7 @@ Wait until the new pod is Running, then collect and open the profile:
 
 ```bash
 oc adm must-gather --image=quay.io/rhdh-community/rhdh-must-gather -- /usr/bin/gather --with-heap-dumps
+cd must-gather.local.*
 gzip -t operator/ns=rhdh-operator/pprof/pod=*/operator-heap.pb.gz
 go tool pprof -top operator/ns=rhdh-operator/pprof/pod=*/operator-heap.pb.gz
 ```
