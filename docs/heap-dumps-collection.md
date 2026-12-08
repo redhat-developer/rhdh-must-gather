@@ -213,7 +213,15 @@ oc -n rhdh-operator edit subscription rhdh
 #     value: "127.0.0.1:6060"
 ```
 
-Wait until the new pod is Running, then collect and open the profile:
+
+Saving the Subscription rolls the operator pod. Wait until the new pod is Running, then confirm the endpoint is on:
+
+```bash
+oc -n rhdh-operator logs deployment/rhdh-operator | grep 'pprof endpoint'
+```
+
+The log line is `pprof endpoint enabled` with address `127.0.0.1:6060`. 
+Then collect and open the profile:
 
 ```bash
 oc adm must-gather --image=quay.io/rhdh-community/rhdh-must-gather -- /usr/bin/gather --with-heap-dumps
