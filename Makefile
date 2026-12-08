@@ -67,6 +67,7 @@ run-local: local-output ## Run the Go gather binary locally (requires cluster ac
 
 LOCAL ?= true ## Set to 'false' to run E2E tests with container image instead of local mode
 WITH_HEAP_DUMPS ?= ## Set to 'true' to enable heap dump collection and validation in E2E tests
+WITH_OPERATOR_PPROF ?= ## Set to 'true' to enable operator pprof in E2E (needs pprof-capable operator image)
 HEAP_DUMP_METHOD ?= ## Heap dump method: 'inspector' (default) or 'sigusr2'
 .PHONY: test-e2e
 test-e2e: ## Run E2E tests against a K8s cluster (requires Kind or similar)
@@ -78,6 +79,7 @@ ifneq ($(LOCAL),false)
 		$(if $(CHART_BRANCH),--chart-branch "$(CHART_BRANCH)") \
 		$(if $(HELM_VALUES_FILE),--helm-values-file "$(HELM_VALUES_FILE)") \
 		$(if $(filter true,$(WITH_HEAP_DUMPS)),--with-heap-dumps) \
+		$(if $(filter true,$(WITH_OPERATOR_PPROF)),--with-operator-pprof) \
 		$(if $(HEAP_DUMP_METHOD),--heap-dump-method "$(HEAP_DUMP_METHOD)") \
 		$(if $(HELM_TIMEOUT),--helm-timeout "$(HELM_TIMEOUT)")
 else
@@ -88,6 +90,7 @@ else
 		$(if $(CHART_BRANCH),--chart-branch "$(CHART_BRANCH)") \
 		$(if $(HELM_VALUES_FILE),--helm-values-file "$(HELM_VALUES_FILE)") \
 		$(if $(filter true,$(WITH_HEAP_DUMPS)),--with-heap-dumps) \
+		$(if $(filter true,$(WITH_OPERATOR_PPROF)),--with-operator-pprof) \
 		$(if $(HEAP_DUMP_METHOD),--heap-dump-method "$(HEAP_DUMP_METHOD)") \
 		$(if $(HELM_TIMEOUT),--helm-timeout "$(HELM_TIMEOUT)")
 endif
@@ -244,10 +247,13 @@ help: ## Display this help.
 	@echo "  CHART_BRANCH			- Override RHDH Helm chart branch for test-e2e"
 	@echo "  HELM_VALUES_FILE		- Override Helm values file for test-e2e"
 	@echo "  LOCAL				- Set to 'false' to run test-e2e with container image (default: true, local mode)"
+	@echo "  WITH_HEAP_DUMPS		- Set to 'true' for all-instance heap dumps in test-e2e"
+	@echo "  WITH_OPERATOR_PPROF		- Set to 'true' to enable operator Go pprof in test-e2e"
 	@echo ""
 	@echo "Examples:"
 	@echo "  make test                                          # Run all unit tests"
 	@echo "  make test-e2e                                      # Run E2E tests in local mode (default)"
+	@echo "  make test-e2e WITH_OPERATOR_PPROF=true              # E2E with strict operator pprof checks"
 	@echo "  make test-e2e LOCAL=false FULL_IMAGE_NAME=quay.io/org/img:tag  # Run E2E tests with container image"
 	@echo "  make deploy-k8s OPTS=\"--with-heap-dumps\"           # Run deploy-k8s with heap dumps"
 	@echo "  make deploy-k8s NAMESPACE=my-ns                    # Run deploy-k8s in a specific namespace"

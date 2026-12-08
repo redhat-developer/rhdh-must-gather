@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -301,7 +302,7 @@ func collectHeapDumpInspector(ctx context.Context, cfg *Config, ns, pod, pid, co
 
 	stopCh := make(chan struct{})
 	readyCh := make(chan struct{})
-	localPort, fw, err := startPortForward(cfg, ns, pod, inspectorPort, stopCh, readyCh, logFile)
+	fw, err := startPortForward(cfg, ns, pod, inspectorPort, stopCh, readyCh, logFile)
 	if err != nil {
 		appendLog(logFile, "Failed to start port-forward: %v\n", err)
 		log.Warn("Failed to start port-forward: %v", err)
@@ -323,7 +324,13 @@ func collectHeapDumpInspector(ctx context.Context, cfg *Config, ns, pod, pid, co
 		log.Warn("Port-forward not ready after 10 seconds")
 		return false
 	}
-	_ = fw // keep reference
+
+	localPort, err := forwardedLocalPort(fw)
+	if err != nil {
+		appendLog(logFile, "Failed to read the forwarded local port: %v\n", err)
+		log.Warn("Failed to read the forwarded local port: %v", err)
+		return false
+	}
 
 	appendLog(logFile, "Port-forward established: localhost:%d -> %s:%d\n", localPort, pod, inspectorPort)
 
@@ -355,17 +362,19 @@ func collectHeapDumpInspector(ctx context.Context, cfg *Config, ns, pod, pid, co
 			time.Sleep(2 * time.Second)
 		}
 
-		localPort2, fw2, err := startPortForward(cfg, ns, pod, inspectorPort, stopCh, readyCh, logFile)
+		fw2, err := startPortForward(cfg, ns, pod, inspectorPort, stopCh, readyCh, logFile)
 		if err == nil {
-			_ = fw2
 			select {
 			case <-readyCh:
-				wsURL2, err := getInspectorWSURL(localPort2, inspectorPort)
-				if err == nil {
-					fallbackPath := strings.TrimSuffix(outPath, ".heapsnapshot") + ".fallback.heapsnapshot"
-					if fallbackHeapDump(wsURL2, cfg, ns, pod, backstageContainer, fallbackPath, logFile, timeout) {
-						closeStopCh()
-						return true
+				localPort2, portErr := forwardedLocalPort(fw2)
+				if portErr == nil {
+					wsURL2, err := getInspectorWSURL(localPort2, inspectorPort)
+					if err == nil {
+						fallbackPath := strings.TrimSuffix(outPath, ".heapsnapshot") + ".fallback.heapsnapshot"
+						if fallbackHeapDump(wsURL2, cfg, ns, pod, backstageContainer, fallbackPath, logFile, timeout) {
+							closeStopCh()
+							return true
+						}
 					}
 				}
 			case <-time.After(10 * time.Second):
@@ -384,12 +393,14 @@ func collectHeapDumpInspector(ctx context.Context, cfg *Config, ns, pod, pid, co
 	return true
 }
 
-func startPortForward(cfg *Config, ns, pod string, remotePort int, stopCh, readyCh chan struct{}, logFile string) (int, *portforward.PortForwarder, error) {
-	localPort := remotePort + 10000 + os.Getpid()%1000
-
+// startPortForward starts a port-forward to remotePort on an OS-assigned local
+// port. The local port is available from fw.GetPorts() once readyCh closes.
+// Port 0 avoids collisions between sequential forwards (such as multi-replica
+// operator collection) and stays valid for any remote port.
+func startPortForward(cfg *Config, ns, pod string, remotePort int, stopCh, readyCh chan struct{}, logFile string) (*portforward.PortForwarder, error) {
 	transport, upgrader, err := spdy.RoundTripperFor(cfg.Client.Config)
 	if err != nil {
-		return 0, nil, fmt.Errorf("creating SPDY round tripper: %w", err)
+		return nil, fmt.Errorf("creating SPDY round tripper: %w", err)
 	}
 
 	req := cfg.Client.Clientset.CoreV1().RESTClient().Post().
@@ -398,9 +409,9 @@ func startPortForward(cfg *Config, ns, pod string, remotePort int, stopCh, ready
 
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, "POST", req.URL())
 
-	fw, err := portforward.New(dialer, []string{fmt.Sprintf("%d:%d", localPort, remotePort)}, stopCh, readyCh, io.Discard, io.Discard)
+	fw, err := portforward.New(dialer, []string{fmt.Sprintf("0:%d", remotePort)}, stopCh, readyCh, io.Discard, io.Discard)
 	if err != nil {
-		return 0, nil, fmt.Errorf("creating port forwarder: %w", err)
+		return nil, fmt.Errorf("creating port forwarder: %w", err)
 	}
 
 	errCh := make(chan error, 1)
@@ -414,7 +425,20 @@ func startPortForward(cfg *Config, ns, pod string, remotePort int, stopCh, ready
 		}
 	}()
 
-	return localPort, fw, nil
+	return fw, nil
+}
+
+// forwardedLocalPort returns the local port bound by fw. Call it only after
+// the forwarder reports ready.
+func forwardedLocalPort(fw *portforward.PortForwarder) (int, error) {
+	ports, err := fw.GetPorts()
+	if err != nil {
+		return 0, fmt.Errorf("reading forwarded ports: %w", err)
+	}
+	if len(ports) == 0 {
+		return 0, errors.New("port-forward reported no forwarded ports")
+	}
+	return int(ports[0].Local), nil
 }
 
 func getInspectorWSURL(localPort, inspectorPort int) (string, error) {

@@ -20,6 +20,7 @@
 #   --with-heap-dumps   Collect heap dumps from ALL instances (nightly mode).
 #                       Without this flag, heap dumps are only collected from RHDHSUPP-308 test instance.
 #   --heap-dump-method <method>  Heap dump method: 'inspector' (default) or 'sigusr2'. Only used with --with-heap-dumps.
+#   --with-operator-pprof   Enable PPROF_BIND_ADDRESS on the operator and require successful pprof profiles in validation
 #   --helm-timeout <duration>  Timeout for Helm install/upgrade (default: 60m)
 #   --help              Show this help message
 #
@@ -96,6 +97,7 @@ SKIP_HELM_STANDALONE=false
 SKIP_OPERATOR=false
 WITH_HEAP_DUMPS=false
 HEAP_DUMP_METHOD=""
+WITH_OPERATOR_PPROF=false
 HELM_TIMEOUT=""
 
 # Timeout for waiting for RHDH instances to be ready (in seconds)
@@ -152,6 +154,10 @@ while [[ $# -gt 0 ]]; do
             HEAP_DUMP_METHOD="$2"
             shift 2
             ;;
+        --with-operator-pprof)
+            WITH_OPERATOR_PPROF=true
+            shift
+            ;;
         --helm-timeout)
             HELM_TIMEOUT="$2"
             shift 2
@@ -199,6 +205,9 @@ if [ "$SKIP_HELM" = true ]; then
 fi
 if [ "$SKIP_HELM_STANDALONE" = true ]; then
     log_info "Skipping standalone Helm deployment test (--skip-helm-standalone)"
+fi
+if [ "$WITH_OPERATOR_PPROF" = true ]; then
+    log_info "Operator pprof collection: enabled (--with-operator-pprof)"
 fi
 if [ "$SKIP_OPERATOR" = true ]; then
     log_info "Skipping Operator test (--skip-operator)"
@@ -462,6 +471,13 @@ if [ "$SKIP_OPERATOR" = false ]; then
         exit 1
     fi
     log_info "rhdh-operator deployment is now available."
+
+    if [ "$WITH_OPERATOR_PPROF" = true ]; then
+        log_info "Enabling operator Go pprof (PPROF_BIND_ADDRESS=127.0.0.1:6060)..."
+        kubectl -n rhdh-operator set env deployment/rhdh-operator PPROF_BIND_ADDRESS=127.0.0.1:6060
+        kubectl -n rhdh-operator rollout status deployment/rhdh-operator --timeout=${RHDH_READY_TIMEOUT}s
+    fi
+
     ALL_NAMESPACES+=("rhdh-operator")
 
     # Create namespaces for Backstage CRs
@@ -798,9 +814,19 @@ fi
 if [ "$SKIP_OPERATOR" = false ] && [ -n "$NS_OPERATOR" ]; then
     log_info ""
     log_info "Running Operator validation..."
-    if ! "$SCRIPT_DIR/validate-operator.sh" --validate --output-dir "$OUTPUT_DIR" \
-        --cr "$NS_OPERATOR:$BACKSTAGE_CR:1" \
-        --cr "$NS_STATEFULSET:$BACKSTAGE_CR_STATEFULSET:1"; then
+    VALIDATE_OPERATOR_ARGS=(
+        --validate
+        --output-dir "$OUTPUT_DIR"
+        --cr "$NS_OPERATOR:$BACKSTAGE_CR:1"
+        --cr "$NS_STATEFULSET:$BACKSTAGE_CR_STATEFULSET:1"
+        --expect-pprof
+    )
+    # Gather always uses --with-heap-dumps, so assert the pprof outcome path.
+    # Strict profile checks only when --with-operator-pprof enabled the operator.
+    if [ "$WITH_OPERATOR_PPROF" = true ]; then
+        VALIDATE_OPERATOR_ARGS+=(--with-pprof)
+    fi
+    if ! "$SCRIPT_DIR/validate-operator.sh" "${VALIDATE_OPERATOR_ARGS[@]}"; then
         log_error "Operator validation failed!"
         ((VALIDATION_FAILURES++))
     fi

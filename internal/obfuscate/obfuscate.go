@@ -414,17 +414,21 @@ func usableDomain(d string) bool {
 }
 
 // omitPatterns lists filepath.Match globs for files that must-gather-clean
-// should skip. These files are copied verbatim into the output by
+// should skip. Node V8 heap snapshots and Go pprof gzip protobufs are large
+// binary blobs that would cause must-gather-clean to OOM or time out.
+// These files are copied verbatim into the output by
 // copyOmittedFiles after the cleaner runs.
 var omitPatterns = []string{
 	"*.heapsnapshot",
+	"*.pb.gz",
 }
 
 // configYAML is the must-gather-clean config for RHDH gathers.
 // It obfuscates only. It does not omit ConfigMaps or Secrets: those resources
 // are the diagnostic payload, and secret values are already redacted.
-// Heap snapshot files are omitted because they are large binary blobs that
-// would cause must-gather-clean to OOM or time out.
+// Node V8 heap snapshot and Go pprof gzipped protobufs are omitted because
+// they are large binary blobs that would cause must-gather-clean
+// to OOM or time out.
 func configYAML(domains []string) string {
 	var b strings.Builder
 	b.WriteString("config:\n")

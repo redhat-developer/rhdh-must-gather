@@ -558,6 +558,7 @@ func TestExtractOmittedFiles(t *testing.T) {
 	mustWrite(t, filepath.Join(input, "helm", "heap-dumps", "pod=x", "container=c", "heap.heapsnapshot"), "snapshot-data")
 	mustWrite(t, filepath.Join(input, "helm", "heap-dumps", "pod=x", "container=c", "heap.fallback.heapsnapshot"), "fallback-data")
 	mustWrite(t, filepath.Join(input, "operator", "heap-dumps", "pod=y", "container=c", "dump.PARTIAL.heapsnapshot"), "partial-data")
+	mustWrite(t, filepath.Join(input, "operator", "ns=rhdh-operator", "pprof", "pod=y", "operator-heap.pb.gz"), "pprof-binary")
 	mustWrite(t, filepath.Join(input, "logs", "app.log"), "keep me")
 
 	omitted := t.TempDir()
@@ -575,10 +576,16 @@ func TestExtractOmittedFiles(t *testing.T) {
 	if got := mustRead(t, filepath.Join(omitted, "operator", "heap-dumps", "pod=y", "container=c", "dump.PARTIAL.heapsnapshot")); got != "partial-data" {
 		t.Errorf("partial = %q, want 'partial-data'", got)
 	}
+	if got := mustRead(t, filepath.Join(omitted, "operator", "ns=rhdh-operator", "pprof", "pod=y", "operator-heap.pb.gz")); got != "pprof-binary" {
+		t.Errorf("pprof = %q, want 'pprof-binary'", got)
+	}
 
 	// Heap snapshots should no longer exist in input
 	if _, err := os.Stat(filepath.Join(input, "helm", "heap-dumps", "pod=x", "container=c", "heap.heapsnapshot")); err == nil {
 		t.Error("heapsnapshot should have been removed from input")
+	}
+	if _, err := os.Stat(filepath.Join(input, "operator", "ns=rhdh-operator", "pprof", "pod=y", "operator-heap.pb.gz")); err == nil {
+		t.Error("operator-heap.pb.gz should have been removed from input")
 	}
 
 	// Non-matching files should remain in input
@@ -670,6 +677,28 @@ func TestApplyPreservesHeapSnapshots(t *testing.T) {
 	logBody := mustRead(t, filepath.Join(dir, "logs", "app.log"))
 	if strings.Contains(logBody, "10.20.30.40") {
 		t.Errorf("IP still present in log: %s", logBody)
+	}
+}
+
+func TestApplyPreservesPprofProfiles(t *testing.T) {
+	dir := t.TempDir()
+	pprofDir := filepath.Join(dir, "operator", "ns=rhdh-operator", "pprof", "pod=x")
+	payload := "\x1f\x8b\x08\x00binary-pprof-payload"
+	mustWrite(t, filepath.Join(pprofDir, "operator-heap.pb.gz"), payload)
+	mustWrite(t, filepath.Join(pprofDir, "pprof-analysis.txt"), "operator 10.20.30.40\n")
+
+	if err := Apply(dir, nil, func(config, input, output, report string) error {
+		return Clean(config, input, output, report, 1)
+	}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+
+	if got := mustRead(t, filepath.Join(pprofDir, "operator-heap.pb.gz")); got != payload {
+		t.Errorf("pprof profile = %q, want byte-identical payload", got)
+	}
+	body := mustRead(t, filepath.Join(pprofDir, "pprof-analysis.txt"))
+	if strings.Contains(body, "10.20.30.40") {
+		t.Errorf("IP still present in pprof-analysis.txt: %s", body)
 	}
 }
 

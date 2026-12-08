@@ -56,6 +56,14 @@ func (o *Operator) Run(ctx context.Context, cfg *Config) error {
 	o.gatherOLM(ctx, cfg, outDir)
 	o.gatherCRDs(ctx, cfg, outDir)
 	o.gatherOperatorNamespaces(ctx, cfg, outDir)
+
+	// Operator Go pprof is read-only and cheap. Discover the operator
+	// cluster-wide so --namespaces (usually only the RHDH app NS) does not
+	// silently skip it. Requires cluster-scoped list permission.
+	if cfg.WithHeapDumps {
+		o.gatherOperatorPprof(ctx, cfg, outDir)
+	}
+
 	o.gatherBackstageCRs(ctx, cfg, outDir)
 
 	log.Success("... Operator data collection done.")
