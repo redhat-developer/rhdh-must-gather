@@ -2,7 +2,7 @@ module github.com/redhat-developer/rhdh-must-gather
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // Tracks the go directive, so that release branches inherit this pin at branch
 // cut, where it preserves their GODEBUG-gated behaviour if the go directive is
