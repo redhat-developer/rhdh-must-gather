@@ -221,13 +221,13 @@ arches:
     name: elfutils-libs
     evr: 0.195-1.el9
     sourcerpm: elfutils-0.195-1.el9.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.8.aarch64.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.11.aarch64.rpm
     repoid: ubi-9-for-aarch64-baseos-rpms
-    size: 128203
-    checksum: sha256:ff89a9d273790ed3623a3bc45484d819665503023df1157eb1a3e2bb0f7c1897
+    size: 128797
+    checksum: sha256:b3eaf20e13fe2dbc0b50fa2905e47ae43b99f2b346703daea86f1a5e2dcb0071
     name: expat
-    evr: 2.5.0-9.el9_9.8
-    sourcerpm: expat-2.5.0-9.el9_9.8.src.rpm
+    evr: 2.5.0-9.el9_9.11
+    sourcerpm: expat-2.5.0-9.el9_9.11.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/os/Packages/g/grep-3.6-5.el9.aarch64.rpm
     repoid: ubi-9-for-aarch64-baseos-rpms
     size: 276244
@@ -459,13 +459,13 @@ arches:
     name: helm
     evr: 3.19.5.4-74.el9
     sourcerpm: helm-3.19.5.4-74.el9.src.rpm
-  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202611192045.p2.g682969f.assembly.stream.el9.aarch64.rpm
+  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.aarch64.rpm
     repoid: rhocp-4.22-for-rhel-9-aarch64-rpms
-    size: 27658920
-    checksum: sha256:089d0972c425ee40ca8ae11d7c2dc2bb2a03904220eed97dcc0b0e9d46bcb3db
+    size: 27692591
+    checksum: sha256:e97e6ae782a5b06a90ef93d1b829a782ee94e1582c955758b32d3c729c32dea5
     name: openshift-clients
-    evr: 4.22.0-202611192045.p2.g682969f.assembly.stream.el9
-    sourcerpm: openshift-clients-4.22.0-202611192045.p2.g682969f.assembly.stream.el9.src.rpm
+    evr: 4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9
+    sourcerpm: openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.src.rpm
   source:
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/appstream/source/SRPMS/Packages/l/libmpc-1.2.1-4.el9.src.rpm
     repoid: ubi-9-for-aarch64-appstream-source-rpms
@@ -539,12 +539,12 @@ arches:
     checksum: sha256:a00d32dc79766db4a752dff64d98895da6044eaeab5faed411f7b00879601bbe
     name: elfutils
     evr: 0.195-1.el9
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.8.src.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.11.src.rpm
     repoid: ubi-9-for-aarch64-baseos-source-rpms
-    size: 8431764
-    checksum: sha256:eab744300e98369808dc49c509237234da7ded9273e806b2bd29fb7a4f316b0b
+    size: 8435535
+    checksum: sha256:29dcf6adfab720e9112d4dff75459c7e39a92bada416f72b4920fa6d05471b8c
     name: expat
-    evr: 2.5.0-9.el9_9.8
+    evr: 2.5.0-9.el9_9.11
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/source/SRPMS/Packages/g/gcc-11.5.0-17.el9_9.src.rpm
     repoid: ubi-9-for-aarch64-baseos-source-rpms
     size: 81995623
@@ -915,13 +915,13 @@ arches:
     name: elfutils-libs
     evr: 0.195-1.el9
     sourcerpm: elfutils-0.195-1.el9.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.8.x86_64.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.11.x86_64.rpm
     repoid: ubi-9-for-x86_64-baseos-rpms
-    size: 132507
-    checksum: sha256:86b667aa4d1254fe4fbc0dd2febadba3e020f40e5c460d3245c606397eedcbfe
+    size: 133111
+    checksum: sha256:e3e3460ef658d0d867275ffd2a1a7d1f886bb8d92ce769a0f755410d0628f800
     name: expat
-    evr: 2.5.0-9.el9_9.8
-    sourcerpm: expat-2.5.0-9.el9_9.8.src.rpm
+    evr: 2.5.0-9.el9_9.11
+    sourcerpm: expat-2.5.0-9.el9_9.11.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/g/grep-3.6-5.el9.x86_64.rpm
     repoid: ubi-9-for-x86_64-baseos-rpms
     size: 279174
@@ -1146,13 +1146,13 @@ arches:
     name: helm
     evr: 3.19.5.4-74.el9
     sourcerpm: helm-3.19.5.4-74.el9.src.rpm
-  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202611192045.p2.g682969f.assembly.stream.el9.x86_64.rpm
+  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.x86_64.rpm
     repoid: rhocp-4.22-for-rhel-9-x86_64-rpms
-    size: 30838678
-    checksum: sha256:24877140ac72f03c1eabb4c3b90e2c8c13b139dbb3fe78a4bdfa4772fd3fc595
+    size: 30857613
+    checksum: sha256:74244f8279a6c951faea436e8303c8d65966a96a68cbbc5b48403da2b98bcc3d
     name: openshift-clients
-    evr: 4.22.0-202611192045.p2.g682969f.assembly.stream.el9
-    sourcerpm: openshift-clients-4.22.0-202611192045.p2.g682969f.assembly.stream.el9.src.rpm
+    evr: 4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9
+    sourcerpm: openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.src.rpm
   source:
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/source/SRPMS/Packages/l/libmpc-1.2.1-4.el9.src.rpm
     repoid: ubi-9-for-x86_64-appstream-source-rpms
@@ -1226,12 +1226,12 @@ arches:
     checksum: sha256:a00d32dc79766db4a752dff64d98895da6044eaeab5faed411f7b00879601bbe
     name: elfutils
     evr: 0.195-1.el9
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.8.src.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.11.src.rpm
     repoid: ubi-9-for-x86_64-baseos-source-rpms
-    size: 8431764
-    checksum: sha256:eab744300e98369808dc49c509237234da7ded9273e806b2bd29fb7a4f316b0b
+    size: 8435535
+    checksum: sha256:29dcf6adfab720e9112d4dff75459c7e39a92bada416f72b4920fa6d05471b8c
     name: expat
-    evr: 2.5.0-9.el9_9.8
+    evr: 2.5.0-9.el9_9.11
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/source/SRPMS/Packages/g/gcc-11.5.0-17.el9_9.src.rpm
     repoid: ubi-9-for-x86_64-baseos-source-rpms
     size: 81995623
