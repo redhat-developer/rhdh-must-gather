@@ -459,13 +459,13 @@ arches:
     name: helm
     evr: 3.19.5.4-74.el9
     sourcerpm: helm-3.19.5.4-74.el9.src.rpm
-  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.aarch64.rpm
+  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202612111114.p2.gf52f55d.assembly.stream.el9.aarch64.rpm
     repoid: rhocp-4.22-for-rhel-9-aarch64-rpms
-    size: 27692591
-    checksum: sha256:e97e6ae782a5b06a90ef93d1b829a782ee94e1582c955758b32d3c729c32dea5
+    size: 27694471
+    checksum: sha256:1f00652002100ec7f97997c329430b51b4b02785ef5ab612e07215c217edb8cd
     name: openshift-clients
-    evr: 4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9
-    sourcerpm: openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.src.rpm
+    evr: 4.22.0-202612111114.p2.gf52f55d.assembly.stream.el9
+    sourcerpm: openshift-clients-4.22.0-202612111114.p2.gf52f55d.assembly.stream.el9.src.rpm
   source:
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/appstream/source/SRPMS/Packages/l/libmpc-1.2.1-4.el9.src.rpm
     repoid: ubi-9-for-aarch64-appstream-source-rpms
@@ -1146,13 +1146,13 @@ arches:
     name: helm
     evr: 3.19.5.4-74.el9
     sourcerpm: helm-3.19.5.4-74.el9.src.rpm
-  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.x86_64.rpm
+  - url: https://rhsm-pulp.corp.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.22/os/Packages/o/openshift-clients-4.22.0-202612111114.p2.gf52f55d.assembly.stream.el9.x86_64.rpm
     repoid: rhocp-4.22-for-rhel-9-x86_64-rpms
-    size: 30857613
-    checksum: sha256:74244f8279a6c951faea436e8303c8d65966a96a68cbbc5b48403da2b98bcc3d
+    size: 30872788
+    checksum: sha256:85a3fbfb7843e81e703f5277c1599e5cf21f665beb66b6c26fa083bc890c05ac
     name: openshift-clients
-    evr: 4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9
-    sourcerpm: openshift-clients-4.22.0-202612012142.p2.gc8d0abc.assembly.stream.el9.src.rpm
+    evr: 4.22.0-202612111114.p2.gf52f55d.assembly.stream.el9
+    sourcerpm: openshift-clients-4.22.0-202612111114.p2.gf52f55d.assembly.stream.el9.src.rpm
   source:
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/source/SRPMS/Packages/l/libmpc-1.2.1-4.el9.src.rpm
     repoid: ubi-9-for-x86_64-appstream-source-rpms
