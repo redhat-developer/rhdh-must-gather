@@ -1,4 +1,4 @@
 {
-  "ignoreWorkflows": ["update-rpm-lockfile.yaml"],
+  "ignoreWorkflows": ["update-rpm-lockfile.yaml", "nightly-report.yaml"],
   "workflows": {}
 }
