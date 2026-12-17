@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,9 @@ import (
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
+	"github.com/redhat-developer/rhdh-must-gather/internal/collector"
 	"github.com/redhat-developer/rhdh-must-gather/internal/kube"
+	"github.com/redhat-developer/rhdh-must-gather/internal/sanitize"
 )
 
 func TestGetEnvDefault(t *testing.T) {
@@ -378,6 +381,355 @@ func TestRunGather_WithNamespaces(t *testing.T) {
 	err := runGather(cmd, opts)
 	if err != nil {
 		t.Fatalf("runGather: %v", err)
+	}
+}
+
+// failingCollector is a test double that always returns an error.
+type failingCollector struct {
+	name string
+}
+
+func (f *failingCollector) Name() string { return f.name }
+
+func (f *failingCollector) Run(_ context.Context, _ *collector.Config) error {
+	return fmt.Errorf("simulated failure in %s", f.name)
+}
+
+// recordingCollector is a test double that records whether Run was called
+// and writes a sentinel file into the output directory.
+type recordingCollector struct {
+	name string
+	ran  bool
+}
+
+func (r *recordingCollector) Name() string { return r.name }
+
+func (r *recordingCollector) Run(_ context.Context, cfg *collector.Config) error {
+	r.ran = true
+	dir := filepath.Join(cfg.BasePath, r.name)
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "ran.txt"), []byte("ok\n"), 0o644)
+	return nil
+}
+
+func TestRunGather_CollectorFailure_WritesMarkerAndExitsZero(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	// Register a failing collector temporarily
+	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
+	for k, v := range collector.Registry {
+		origRegistry[k] = v
+	}
+	collector.Registry["failing-test"] = &failingCollector{name: "failing-test"}
+	defer func() {
+		collector.Registry = origRegistry
+	}()
+
+	origScripts := mandatoryScripts
+	mandatoryScripts = []string{"failing-test"}
+	defer func() { mandatoryScripts = origScripts }()
+
+	cmd := newRootCmd()
+	_ = cmd.ParseFlags([]string{})
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		clientFactory:  fakeClientFactory,
+		cleanFunc:      noopClean,
+	}
+	err := runGather(cmd, opts)
+
+	// Must return nil (exit 0) to preserve Helm chart init-container
+	// compatibility. The marker file is the signal, not the exit code.
+	if err != nil {
+		t.Fatalf("runGather should return nil on partial collection: %v", err)
+	}
+
+	// GATHER-INCOMPLETE.txt marker must exist
+	markerPath := filepath.Join(dir, gatherIncompleteFile)
+	data, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatalf("%s marker not created: %v", gatherIncompleteFile, err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "failing-test") {
+		t.Errorf("marker content missing collector name, got %q", content)
+	}
+	// Raw error text must NOT appear in the marker
+	if strings.Contains(content, "simulated failure") {
+		t.Error("marker must not contain raw error text (leak risk)")
+	}
+
+	// Sanitization must still have run
+	if _, err := os.Stat(filepath.Join(dir, "sanitization-report.txt")); err != nil {
+		t.Error("expected sanitization to run even when collectors fail")
+	}
+}
+
+func TestRunGather_AllCollectorsSucceed_NoMarker(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	// Register a recording collector and run it as the only mandatory script
+	// so we prove a successful collector actually ran, not just that an empty
+	// script list produces no marker.
+	rec := &recordingCollector{name: "success-test"}
+	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
+	for k, v := range collector.Registry {
+		origRegistry[k] = v
+	}
+	collector.Registry["success-test"] = rec
+	defer func() { collector.Registry = origRegistry }()
+
+	origScripts := mandatoryScripts
+	mandatoryScripts = []string{"success-test"}
+	defer func() { mandatoryScripts = origScripts }()
+
+	cmd := newRootCmd()
+	_ = cmd.ParseFlags([]string{})
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		clientFactory:  fakeClientFactory,
+		cleanFunc:      noopClean,
+	}
+	err := runGather(cmd, opts)
+	if err != nil {
+		t.Fatalf("runGather should succeed: %v", err)
+	}
+	if !rec.ran {
+		t.Fatal("successful collector was never executed")
+	}
+
+	// Verify collector output exists
+	if _, err := os.Stat(filepath.Join(dir, "success-test", "ran.txt")); err != nil {
+		t.Error("successful collector output missing")
+	}
+
+	markerPath := filepath.Join(dir, gatherIncompleteFile)
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Errorf("%s marker should not exist when all collectors succeed", gatherIncompleteFile)
+	}
+}
+
+func TestRunGather_StaleMarkerRemoved(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	// Plant a stale marker from a "previous run"
+	staleMarker := filepath.Join(dir, gatherIncompleteFile)
+	_ = os.WriteFile(staleMarker, []byte("stale"), 0o644)
+
+	cmd := newRootCmd()
+	args := make([]string, 0, len(mandatoryScripts))
+	for _, s := range mandatoryScripts {
+		args = append(args, "--without-"+s)
+	}
+	_ = cmd.ParseFlags(args)
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		clientFactory:  fakeClientFactory,
+		cleanFunc:      noopClean,
+	}
+	err := runGather(cmd, opts)
+	if err != nil {
+		t.Fatalf("runGather: %v", err)
+	}
+	// The stale marker must be gone after a successful run
+	if _, err := os.Stat(staleMarker); !os.IsNotExist(err) {
+		t.Error("stale marker should be removed on successful re-run")
+	}
+}
+
+func TestRunGather_HealthyCollectorRunsAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
+	for k, v := range collector.Registry {
+		origRegistry[k] = v
+	}
+	collector.Registry["failing-test"] = &failingCollector{name: "failing-test"}
+	rec := &recordingCollector{name: "after-failure"}
+	collector.Registry["after-failure"] = rec
+	defer func() { collector.Registry = origRegistry }()
+
+	origScripts := mandatoryScripts
+	mandatoryScripts = []string{"failing-test", "after-failure"}
+	defer func() { mandatoryScripts = origScripts }()
+
+	cmd := newRootCmd()
+	_ = cmd.ParseFlags([]string{})
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		clientFactory:  fakeClientFactory,
+		cleanFunc:      noopClean,
+	}
+	_ = runGather(cmd, opts)
+
+	// The healthy collector MUST have been executed despite the earlier failure
+	if !rec.ran {
+		t.Fatal("healthy collector after failure was not executed — collection aborted early")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "after-failure", "ran.txt")); err != nil {
+		t.Error("healthy collector output file missing — it did not write its data")
+	}
+
+	// Marker exists because one collector failed
+	data, err := os.ReadFile(filepath.Join(dir, gatherIncompleteFile))
+	if err != nil {
+		t.Fatalf("marker not created: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "Failed collectors (1)") {
+		t.Errorf("expected exactly 1 failure, got %q", content)
+	}
+	if !strings.Contains(content, "failing-test") {
+		t.Errorf("expected failing-test in marker, got %q", content)
+	}
+	// The healthy collector must NOT appear in the failure list
+	if strings.Contains(content, "after-failure") {
+		t.Error("healthy collector should not be listed as failed")
+	}
+}
+
+func TestWriteGatherIncomplete(t *testing.T) {
+	t.Run("failures only", func(t *testing.T) {
+		dir := t.TempDir()
+		failures := []collectorFailure{
+			{name: "platform"},
+			{name: "helm"},
+		}
+		writeGatherIncomplete(dir, failures, false)
+
+		data, err := os.ReadFile(filepath.Join(dir, gatherIncompleteFile))
+		if err != nil {
+			t.Fatalf("marker not written: %v", err)
+		}
+		content := string(data)
+		if !strings.Contains(content, "Failed collectors (2)") {
+			t.Errorf("missing failure count, got %q", content)
+		}
+		if !strings.Contains(content, "- platform") {
+			t.Errorf("missing platform entry, got %q", content)
+		}
+		if !strings.Contains(content, "- helm") {
+			t.Errorf("missing helm entry, got %q", content)
+		}
+		if strings.Contains(content, "interrupted") {
+			t.Error("should not mention interrupt when not interrupted")
+		}
+	})
+
+	t.Run("interrupted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeGatherIncomplete(dir, nil, true)
+
+		data, err := os.ReadFile(filepath.Join(dir, gatherIncompleteFile))
+		if err != nil {
+			t.Fatalf("marker not written: %v", err)
+		}
+		content := string(data)
+		if !strings.Contains(content, "interrupted by signal") {
+			t.Errorf("missing interrupt reason, got %q", content)
+		}
+	})
+
+	t.Run("failures and interrupted", func(t *testing.T) {
+		dir := t.TempDir()
+		failures := []collectorFailure{
+			{name: "operator"},
+		}
+		writeGatherIncomplete(dir, failures, true)
+
+		data, err := os.ReadFile(filepath.Join(dir, gatherIncompleteFile))
+		if err != nil {
+			t.Fatalf("marker not written: %v", err)
+		}
+		content := string(data)
+		if !strings.Contains(content, "interrupted by signal") {
+			t.Errorf("missing interrupt, got %q", content)
+		}
+		if !strings.Contains(content, "- operator") {
+			t.Errorf("missing failure, got %q", content)
+		}
+	})
+
+	t.Run("marker write failure does not panic", func(t *testing.T) {
+		// Write to a non-existent directory — the write fails. The
+		// function logs a warning but must not panic. We verify no
+		// file was created (the directory doesn't exist) and that the
+		// function returns without error.
+		dir := filepath.Join(t.TempDir(), "nonexistent-subdir")
+		writeGatherIncomplete(dir, nil, true)
+		if _, err := os.Stat(filepath.Join(dir, gatherIncompleteFile)); !os.IsNotExist(err) {
+			t.Error("marker file should not exist when directory is missing")
+		}
+	})
+}
+
+func TestWriteGatherIncomplete_SanitizerProcessesMarker(t *testing.T) {
+	// Prove the .txt extension routes the marker through sanitizeText by
+	// planting a synthetic password parameter. The pattern is obviously
+	// non-secret (a fixed test fixture), but the sanitizer's passwdRe
+	// regex treats it as sensitive and redacts it.
+	dir := t.TempDir()
+	markerPath := filepath.Join(dir, gatherIncompleteFile)
+	fixture := "password=FAKE-TEST-FIXTURE-NOT-A-REAL-SECRET"
+	content := "RHDH must-gather collection was incomplete.\n\n" + fixture + "\n"
+	_ = os.WriteFile(markerPath, []byte(content), 0o644)
+
+	// Run the real sanitizer
+	sanitize.Run(dir, nil)
+
+	data, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatalf("marker file missing after sanitization: %v", err)
+	}
+	if strings.Contains(string(data), "FAKE-TEST-FIXTURE") {
+		t.Error("sanitizer did not process marker file — the .txt extension is not routing through sanitizeText")
+	}
+	if !strings.Contains(string(data), "REDACTED") {
+		t.Error("expected [REDACTED] in sanitized marker")
+	}
+}
+
+// TestRunGather_Regression_MarkerOnFailure is the regression test for
+// RHDHBUGS-4120. On unmodified main (b073279) this test fails because
+// runGather returns nil and writes no marker when a collector fails.
+// On the fix branch it passes.
+func TestRunGather_Regression_MarkerOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
+	for k, v := range collector.Registry {
+		origRegistry[k] = v
+	}
+	collector.Registry["regression-fail"] = &failingCollector{name: "regression-fail"}
+	defer func() { collector.Registry = origRegistry }()
+
+	origScripts := mandatoryScripts
+	mandatoryScripts = []string{"regression-fail"}
+	defer func() { mandatoryScripts = origScripts }()
+
+	cmd := newRootCmd()
+	_ = cmd.ParseFlags([]string{})
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		clientFactory:  fakeClientFactory,
+		cleanFunc:      noopClean,
+	}
+	_ = runGather(cmd, opts)
+
+	// This is the assertion that fails on main: the marker file must exist.
+	markerPath := filepath.Join(dir, "GATHER-INCOMPLETE.txt")
+	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
+		t.Fatal("REGRESSION RHDHBUGS-4120: collector failed but no GATHER-INCOMPLETE.txt marker was written")
 	}
 }
 

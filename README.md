@@ -254,6 +254,7 @@ Usage: ./must_gather [params...]
 ```
 /must-gather/
 ├── version                         # Tool version information (e.g., "rhdh-must-gather x.y.z-sha")
+├── GATHER-INCOMPLETE.txt           # Present only when collection was partial (see note below)
 ├── sanitization-report.txt         # Data sanitization summary and details
 ├── watermark.txt                   # Records that IP, MAC, and domain obfuscation ran
 ├── all-routes.txt                  # All OpenShift routes cluster-wide
@@ -585,6 +586,15 @@ Usage: ./must_gather [params...]
 </details>
 
 > **Note**: The tool automatically detects and collects data for both Helm and Operator-based RHDH deployments. For cluster-wide information, use the `--cluster-info` flag or combine with standard `oc adm must-gather`.
+
+### Incomplete collection
+
+When one or more collectors fail, the tool writes a `GATHER-INCOMPLETE.txt`
+marker file at the bundle root listing the collectors that did not complete.
+An exit code of zero does not guarantee a complete gather; check for the
+presence of this file to detect partial collection. The marker does not
+cover external termination (such as the `oc adm must-gather` volume guard)
+or write errors that individual collectors do not propagate.
 
 ## Contributing and reporting issues
 
