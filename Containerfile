@@ -1,6 +1,6 @@
 # Stage 1: Build Go gather binary
 # https://registry.access.redhat.com/ubi10/go-toolset
-FROM registry.access.redhat.com/ubi10/go-toolset:10.3-1797444008@sha256:91eacae433d01c621797f6c07beb86a9ccb4952cf4d839e6c55c71ba2bf2c34e AS go-builder
+FROM registry.access.redhat.com/ubi10/go-toolset:10.3-1797842833@sha256:7bd07125e0388c3ca6259035c771fbbffebe77fda0874143a3675f99b91a5cb6 AS go-builder
 COPY go.mod go.sum /opt/app-root/src/
 WORKDIR /opt/app-root/src
 RUN go mod download
