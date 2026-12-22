@@ -1,0 +1,3 @@
+interface:
+  display_name: "RHDH Must-Gather EOL"
+  short_description: "Drop an EOL must-gather release branch from the nightly matrices and Renovate"
