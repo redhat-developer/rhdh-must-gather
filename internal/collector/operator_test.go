@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,8 +13,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	fakedynamic "k8s.io/client-go/dynamic/fake"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestOperator_Name(t *testing.T) {
@@ -1388,5 +1393,169 @@ func TestGetFieldAsString_NonMapIntermediate(t *testing.T) {
 	got := getFieldAsString(obj, "spec", "version")
 	if got != "" {
 		t.Errorf("getFieldAsString(non-map) = %q, want empty", got)
+	}
+}
+
+func TestGatherOLM_ListErrors_RecordsFailures(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("operators.coreos.com/v1alpha1"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{
+				csvGVR:            "ClusterServiceVersionList",
+				subscriptionGVR:   "SubscriptionList",
+				installPlanGVR:    "InstallPlanList",
+				operatorGroupGVR: "OperatorGroupList",
+				catalogSourceGVR: "CatalogSourceList",
+			},
+		),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "*",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Operator{}
+	outDir := filepath.Join(dir, "operator")
+	_ = os.MkdirAll(outDir, 0o755)
+	o.gatherOLM(context.Background(), cfg, outDir)
+
+	// All five OLM resource lists fail; each records a failure so the
+	// gather loop can mark the operator collector incomplete.
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 5 {
+		t.Fatalf("expected 5 recorded failures, got %d: %v", len(recorded), recorded)
+	}
+	for i, desc := range []string{"list CSVs", "list Subscriptions", "list InstallPlans", "list OperatorGroups", "list CatalogSources"} {
+		if !strings.Contains(recorded[i].Error(), desc) {
+			t.Errorf("recorded failure %d = %q, want it to mention %q", i, recorded[i].Error(), desc)
+		}
+	}
+}
+
+func TestGatherCRDs_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir,
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{crdGVR: "CustomResourceDefinitionList"},
+		),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "customresourcedefinitions",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Operator{}
+	outDir := filepath.Join(dir, "operator")
+	_ = os.MkdirAll(outDir, 0o755)
+	o.gatherCRDs(context.Background(), cfg, outDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list CRDs") {
+		t.Errorf("recorded failure = %q, want it to mention 'list CRDs'", recorded[0].Error())
+	}
+}
+
+func TestGatherOperatorConfig_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "configmaps",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Operator{}
+	nsDir := filepath.Join(dir, "ns")
+	_ = os.MkdirAll(nsDir, 0o755)
+	o.gatherOperatorConfig(context.Background(), cfg, "rhdh-operator", nsDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list configmaps") {
+		t.Errorf("recorded failure = %q, want it to mention 'list configmaps'", recorded[0].Error())
+	}
+}
+
+func TestGatherOperatorDeployments_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "deployments",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Operator{}
+	nsDir := filepath.Join(dir, "ns")
+	_ = os.MkdirAll(nsDir, 0o755)
+	o.gatherOperatorDeployments(context.Background(), cfg, "rhdh-operator", nsDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list operator deployments") {
+		t.Errorf("recorded failure = %q, want it to mention 'list operator deployments'", recorded[0].Error())
+	}
+}
+
+func TestGatherOperatorLogs_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "pods",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Operator{}
+	nsDir := filepath.Join(dir, "ns")
+	_ = os.MkdirAll(nsDir, 0o755)
+	o.gatherOperatorLogs(context.Background(), cfg, "rhdh-operator", nsDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list operator pods for logs") {
+		t.Errorf("recorded failure = %q, want it to mention 'list operator pods for logs'", recorded[0].Error())
+	}
+}
+
+func TestGatherBackstageCRs_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("rhdh.redhat.com/v1alpha3"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{
+				{Group: "rhdh.redhat.com", Version: "v1alpha3", Resource: "backstages"}: "BackstageList",
+			},
+		),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "backstages",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Operator{}
+	outDir := filepath.Join(dir, "operator")
+	_ = os.MkdirAll(outDir, 0o755)
+	o.gatherBackstageCRs(context.Background(), cfg, outDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list Backstage CRs") {
+		t.Errorf("recorded failure = %q, want it to mention 'list Backstage CRs'", recorded[0].Error())
 	}
 }

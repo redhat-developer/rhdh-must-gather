@@ -545,6 +545,46 @@ func TestRunGather_StaleMarkerRemoved(t *testing.T) {
 	}
 }
 
+func TestRunGather_StaleMarkerRemovalFailureIsBestEffort(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	// Plant an unremovable stale marker: a non-empty directory at the
+	// marker path makes os.Remove fail with ENOTEMPTY, exercising the
+	// removal-failure warning path.
+	staleMarker := filepath.Join(dir, gatherIncompleteFile)
+	if err := os.MkdirAll(staleMarker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleMarker, "keep.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newRootCmd()
+	args := make([]string, 0, len(mandatoryScripts))
+	for _, s := range mandatoryScripts {
+		args = append(args, "--without-"+s)
+	}
+	_ = cmd.ParseFlags(args)
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		clientFactory:  fakeClientFactory,
+		cleanFunc:      noopClean,
+	}
+	err := runGather(cmd, opts)
+	// Marker removal is best effort: a failed removal must not fail the
+	// run or change the exit code.
+	if err != nil {
+		t.Fatalf("runGather should not fail when stale marker removal fails: %v", err)
+	}
+
+	// The unremovable marker path is still in place.
+	if info, serr := os.Stat(staleMarker); serr != nil || !info.IsDir() {
+		t.Errorf("expected the unremovable marker path to remain, got err=%v", serr)
+	}
+}
+
 func TestRunGather_SetupFailure_PreservesExistingMarker(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("BASE_COLLECTION_PATH", dir)

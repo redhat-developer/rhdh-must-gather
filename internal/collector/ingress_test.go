@@ -141,6 +141,40 @@ func TestIngress_Run_NamespaceListError_RecordsFailure(t *testing.T) {
 	}
 }
 
+func TestIngress_Run_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "ingresses",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("ingress list denied")
+		})
+
+	i := &Ingress{}
+	// Run returns nil on this path: the error is written to the bundle
+	// and recorded for the gather loop.
+	if err := i.Run(context.Background(), cfg); err != nil {
+		t.Fatalf("Run should not fail hard on a list error: %v", err)
+	}
+
+	// The error artifact must be part of the bundle.
+	data, err := os.ReadFile(filepath.Join(dir, "all-ingresses.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "ingress list denied") {
+		t.Errorf("expected error message in output, got %q", string(data))
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list ingresses") {
+		t.Errorf("recorded failure = %q, want it to mention 'list ingresses'", recorded[0].Error())
+	}
+}
+
 func TestIngressClass(t *testing.T) {
 	className := "nginx"
 	tests := []struct {

@@ -13,6 +13,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakedynamic "k8s.io/client-go/dynamic/fake"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -44,6 +46,93 @@ func mustRead(t *testing.T, path string) string {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	return string(data)
+}
+
+func TestCollectNamespace_PodAndServiceListErrors_RecordsFailures(t *testing.T) {
+	dir := t.TempDir()
+	cfg := npTestConfig(t, dir,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns1"}},
+	)
+	cs := cfg.Client.Clientset.(*fakeclientset.Clientset)
+	cs.PrependReactor("list", "pods",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+	cs.PrependReactor("list", "services",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	n := &NetworkPolicies{}
+	outDir := filepath.Join(dir, "network-policies")
+	_ = os.MkdirAll(outDir, 0o755)
+	n.collectNamespace(context.Background(), cfg, outDir, "ns1")
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 2 {
+		t.Fatalf("expected 2 recorded failures (pods + services), got %d: %v", len(recorded), recorded)
+	}
+	if !strings.Contains(recorded[0].Error(), "Pod labels in ns1") {
+		t.Errorf("recorded failure = %q, want it to mention 'Pod labels in ns1'", recorded[0].Error())
+	}
+	if !strings.Contains(recorded[1].Error(), "Services (ports) in ns1") {
+		t.Errorf("recorded failure = %q, want it to mention 'Services (ports) in ns1'", recorded[1].Error())
+	}
+}
+
+func TestCollectPeerNamespaces_GetError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := npTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("get", "namespaces",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			// Not a NotFound error: every peer lookup is a real failure.
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	n := &NetworkPolicies{}
+	outDir := filepath.Join(dir, "network-policies")
+	_ = os.MkdirAll(outDir, 0o755)
+	n.collectPeerNamespaces(context.Background(), cfg, outDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) == 0 {
+		t.Fatal("expected recorded failures for peer namespace lookups")
+	}
+	if !strings.Contains(recorded[0].Error(), "Peer namespaces") {
+		t.Errorf("recorded failure = %q, want it to mention 'Peer namespaces'", recorded[0].Error())
+	}
+}
+
+func TestCollectClusterPolicies_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := newTestConfig(t, dir,
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{
+				{Group: "policy.networking.k8s.io", Version: "v1alpha1", Resource: "adminnetworkpolicies"}:   "AdminNetworkPolicyList",
+				{Group: "policy.networking.k8s.io", Version: "v1alpha1", Resource: "clusternetworkpolicies"}: "ClusterNetworkPolicyList",
+			},
+		),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "*",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	n := &NetworkPolicies{}
+	outDir := filepath.Join(dir, "network-policies")
+	_ = os.MkdirAll(outDir, 0o755)
+	n.collectClusterPolicies(context.Background(), cfg, outDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 2 {
+		t.Fatalf("expected 2 recorded failures (admin + cluster policies), got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list adminnetworkpolicies") {
+		t.Errorf("recorded failure = %q, want it to mention 'list adminnetworkpolicies'", recorded[0].Error())
+	}
+	if !strings.Contains(recorded[1].Error(), "list clusternetworkpolicies") {
+		t.Errorf("recorded failure = %q, want it to mention 'list clusternetworkpolicies'", recorded[1].Error())
+	}
 }
 
 func TestNetworkPolicies_TargetedNamespacesCollectFiles(t *testing.T) {

@@ -1373,3 +1373,104 @@ func TestCollectKnativeCRs_Error(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectServerlessNamespace_ListErrors_RecordsFailures(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("operators.coreos.com/v1"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{
+				csvGVR:          "ClusterServiceVersionList",
+				subscriptionGVR: "SubscriptionList",
+			},
+		),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "*",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Orchestrator{}
+	nsDir := filepath.Join(dir, "ns")
+	_ = os.MkdirAll(nsDir, 0o755)
+	o.collectServerlessNamespace(context.Background(), cfg, "openshift-serverless", nsDir,
+		[]logSelector{{"logs-knative-openshift", "name=knative-openshift"}})
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 2 {
+		t.Fatalf("expected 2 recorded failures (CSVs + Subscriptions), got %d: %v", len(recorded), recorded)
+	}
+	if !strings.Contains(recorded[0].Error(), "list CSVs in openshift-serverless") {
+		t.Errorf("recorded failure = %q, want it to mention CSVs", recorded[0].Error())
+	}
+	if !strings.Contains(recorded[1].Error(), "list Subscriptions in openshift-serverless") {
+		t.Errorf("recorded failure = %q, want it to mention Subscriptions", recorded[1].Error())
+	}
+}
+
+func TestGatherSonataFlowPlatforms_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("sonataflow.org/v1alpha08"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{sonataFlowPlatformGVR: "SonataFlowPlatformList"},
+		),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "sonataflowplatforms",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Orchestrator{}
+	outDir := filepath.Join(dir, "orchestrator")
+	_ = os.MkdirAll(outDir, 0o755)
+
+	addNS := func(string) {}
+	detected := o.gatherSonataFlowPlatforms(context.Background(), cfg, outDir, addNS)
+	if detected {
+		t.Error("expected detected=false when the platform list fails")
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list SonataFlowPlatform CRs") {
+		t.Errorf("recorded failure = %q, want it to mention 'list SonataFlowPlatform CRs'", recorded[0].Error())
+	}
+}
+
+func TestGatherSonataFlowWorkflows_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("sonataflow.org/v1alpha08"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{sonataFlowGVR: "SonataFlowList"},
+		),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "sonataflows",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Orchestrator{}
+	outDir := filepath.Join(dir, "orchestrator")
+	_ = os.MkdirAll(outDir, 0o755)
+
+	addNS := func(string) {}
+	detected := o.gatherSonataFlowWorkflows(context.Background(), cfg, outDir, addNS)
+	if detected {
+		t.Error("expected detected=false when the workflow list fails")
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list SonataFlow workflows") {
+		t.Errorf("recorded failure = %q, want it to mention 'list SonataFlow workflows'", recorded[0].Error())
+	}
+}
