@@ -17,6 +17,12 @@ import (
 	"helm.sh/helm/v4/pkg/storage/driver"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakedynamic "k8s.io/client-go/dynamic/fake"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // TestMemoList pins the caching contract the shared cluster listings rely on:
@@ -324,5 +330,121 @@ func TestGatherNativeReleases_ScopedListingDoesNotWarm(t *testing.T) {
 	nsSet := make(map[string]struct{})
 	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err == nil {
 		t.Error("expected detection to list on its own after a scoped gather")
+	}
+}
+
+// TestTargetedRunNeverListsClusterWide pins the RBAC-scoped contract: with
+// --namespaces set, namespace resolution short-circuits to the targets and
+// the collectors list only in the target namespaces — none of the shared
+// cluster-wide listings in clusterstate.go ever runs. Every cluster-wide
+// list attempt here fails like a namespace-scoped service account would, so
+// the test also proves the run degrades instead of failing.
+//
+// Cluster-scoped resources that some collectors read regardless of
+// --namespaces (CRDs, OLM objects, AdminNetworkPolicies) are expected to
+// fail and be recorded; they are pre-existing behaviour and excluded from
+// the assertion.
+func TestTargetedRunNeverListsClusterWide(t *testing.T) {
+	dir := t.TempDir()
+
+	opDep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "rhdh-operator-controller",
+			Namespace: "rhdh-ns",
+			Labels:    map[string]string{"app": "rhdh-operator"},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "rhdh-operator"},
+			},
+		},
+	}
+	appDep := rhdhDeployment("backstage-rhdh", "rhdh-ns")
+	backstageGVR := schema.GroupVersionResource{
+		Group: "rhdh.redhat.com", Version: "v1alpha5", Resource: "backstages",
+	}
+	crdGVR := schema.GroupVersionResource{
+		Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions",
+	}
+	anpGVR := schema.GroupVersionResource{
+		Group: "policy.networking.k8s.io", Version: "v1alpha1", Resource: "adminnetworkpolicies",
+	}
+	cnpGVR := schema.GroupVersionResource{
+		Group: "policy.networking.k8s.io", Version: "v1alpha1", Resource: "clusternetworkpolicies",
+	}
+	cr := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "rhdh.redhat.com/v1alpha5",
+			"kind":       "Backstage",
+			"metadata": map[string]any{
+				"name":      "my-backstage",
+				"namespace": "rhdh-ns",
+			},
+		},
+	}
+
+	cfg := newTestConfig(t, dir,
+		withTypedObjs(opDep, appDep),
+		withAPIGroups("rhdh.redhat.com/v1alpha5"),
+		withDynamicObjs(map[schema.GroupVersionResource]string{
+			backstageGVR: "BackstageList",
+			crdGVR:       "CustomResourceDefinitionList",
+			anpGVR:       "AdminNetworkPolicyList",
+			cnpGVR:       "ClusterNetworkPolicyList",
+		}, cr),
+	)
+	cfg.TargetNamespaces = []string{"rhdh-ns"}
+
+	// Simulate a namespace-scoped service account: any cluster-wide list is
+	// forbidden. Resources the shared listings would use are tracked so the
+	// test fails if the targeted path ever tries to escape its namespace.
+	forbidden := "cluster-scoped list is forbidden"
+	var clusterWide []string
+	typedReactor := func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetNamespace() == "" {
+			clusterWide = append(clusterWide, "deployments/statefulsets")
+			return true, nil, errors.New(forbidden)
+		}
+		return false, nil, nil
+	}
+	cs := cfg.Client.Clientset.(*fakeclientset.Clientset)
+	cs.PrependReactor("list", "deployments", typedReactor)
+	cs.PrependReactor("list", "statefulsets", typedReactor)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "*",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			// Cluster-scoped resources that the operator and network-policy
+			// collectors read by design (CRDs, AdminNetworkPolicies) are
+			// pre-existing behaviour; only namespaced resources matter here.
+			resource := action.(k8stesting.ListActionImpl).Resource.Resource
+			namespaced := map[string]bool{"backstages": true}
+			if action.GetNamespace() == "" && namespaced[resource] {
+				clusterWide = append(clusterWide, resource)
+				return true, nil, errors.New(forbidden)
+			}
+			if action.GetNamespace() == "" {
+				// Cluster-scoped resource: fail it like RBAC would; the
+				// collector must record and continue.
+				return true, nil, errors.New(forbidden)
+			}
+			return false, nil, nil
+		})
+
+	// Resolution short-circuits to the targets without any detection.
+	if got := cfg.ResolveNamespaces(context.Background()); !slices.Equal(got, []string{"rhdh-ns"}) {
+		t.Fatalf("ResolveNamespaces = %v, want [rhdh-ns]", got)
+	}
+
+	for name, run := range map[string]func() error{
+		"helm":           func() error { return (&Helm{}).Run(context.Background(), cfg) },
+		"operator":       func() error { return (&Operator{}).Run(context.Background(), cfg) },
+		"network-policy": func() error { return (&NetworkPolicies{}).Run(context.Background(), cfg) },
+	} {
+		if err := run(); err != nil {
+			t.Errorf("%s collector failed under a namespace-scoped account: %v", name, err)
+		}
+	}
+
+	if len(clusterWide) > 0 {
+		t.Errorf("targeted run attempted cluster-wide listings of %v; a namespace-scoped account would lose these", clusterWide)
 	}
 }
