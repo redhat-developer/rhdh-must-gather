@@ -117,25 +117,23 @@ func (n *NetworkPolicies) collectNamespace(ctx context.Context, cfg *Config, out
 }
 
 func (n *NetworkPolicies) writePolicyTable(path string, items []networkingv1.NetworkPolicy) {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%-50s %-40s %s\n", "NAME", "POD-SELECTOR", "AGE")
-	for _, np := range items {
-		age := duration.ShortHumanDuration(time.Since(np.CreationTimestamp.Time))
-		fmt.Fprintf(&sb, "%-50s %-40s %s\n", np.Name, formatSelector(&np.Spec.PodSelector), age)
+	rows := make([][]string, len(items))
+	for i, np := range items {
+		rows[i] = []string{
+			np.Name,
+			formatSelector(&np.Spec.PodSelector),
+			duration.ShortHumanDuration(time.Since(np.CreationTimestamp.Time)),
+		}
 	}
-	if len(items) == 0 {
-		sb.WriteString("No resources found\n")
-	}
-	_ = os.WriteFile(path, []byte(sb.String()), 0o644)
+	_ = writeSimpleTable(path, []int{50, 40}, []string{"NAME", "POD-SELECTOR", "AGE"}, rows, "No resources found\n")
 }
 
 func (n *NetworkPolicies) writePolicyLabels(path string, items []networkingv1.NetworkPolicy) {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%-50s %s\n", "NAME", "LABELS")
-	for _, np := range items {
-		fmt.Fprintf(&sb, "%-50s %s\n", np.Name, labels.FormatLabels(np.Labels))
+	rows := make([][]string, len(items))
+	for i, np := range items {
+		rows[i] = []string{np.Name, labels.FormatLabels(np.Labels)}
 	}
-	_ = os.WriteFile(path, []byte(sb.String()), 0o644)
+	_ = writeSimpleTable(path, []int{50}, []string{"NAME", "LABELS"}, rows, "")
 }
 
 func (n *NetworkPolicies) writePodLabels(path string, pods []corev1.Pod) {

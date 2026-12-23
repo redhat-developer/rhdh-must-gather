@@ -31,6 +31,32 @@ func writeResource(path string, obj any) {
 	_ = os.WriteFile(path, data, 0o644)
 }
 
+// writeSimpleTable writes a fixed-width text table to path: every column is
+// left-padded to its width except the last. When rows is empty, emptyMsg (if
+// non-empty) is written instead of the rows.
+func writeSimpleTable(path string, widths []int, header []string, rows [][]string, emptyMsg string) error {
+	var sb strings.Builder
+	writeSimpleRow(&sb, widths, header)
+	for _, row := range rows {
+		writeSimpleRow(&sb, widths, row)
+	}
+	if len(rows) == 0 && emptyMsg != "" {
+		sb.WriteString(emptyMsg)
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	return os.WriteFile(path, []byte(sb.String()), 0o644)
+}
+
+func writeSimpleRow(sb *strings.Builder, widths []int, cells []string) {
+	for i, cell := range cells {
+		if i == len(cells)-1 {
+			fmt.Fprintf(sb, "%s\n", cell)
+			return
+		}
+		fmt.Fprintf(sb, "%-*s ", widths[i], cell)
+	}
+}
+
 var knownGroupKinds = map[string]schema.GroupKind{
 	"pod":                       {Group: "", Kind: "Pod"},
 	"pods":                      {Group: "", Kind: "Pod"},
