@@ -147,33 +147,39 @@ func (o *Operator) gatherCRDs(ctx context.Context, cfg *Config, outDir string) {
 
 func (o *Operator) gatherOperatorNamespaces(ctx context.Context, cfg *Config, outDir string) {
 	client := cfg.Client.Clientset
-	selector := "app=rhdh-operator"
 
+	toSummary := func(dep appsv1.Deployment) deploymentSummary {
+		return deploymentSummary{
+			Namespace: dep.Namespace, Name: dep.Name,
+			Ready: dep.Status.ReadyReplicas, Desired: ptrVal(dep.Spec.Replicas),
+			MatchLabels: dep.Spec.Selector.MatchLabels,
+		}
+	}
+
+	// The cluster-wide listing is shared with namespace auto-detection; a
+	// scoped listing (--namespaces) is this collector's own.
 	var allDeps []deploymentSummary
-	namespaces := cfg.Namespaces()
-	if namespaces == nil {
-		list, err := client.AppsV1().Deployments("").List(ctx, metav1.ListOptions{LabelSelector: selector})
-		if err == nil {
-			for _, dep := range list.Items {
-				allDeps = append(allDeps, deploymentSummary{
-					Namespace: dep.Namespace, Name: dep.Name,
-					Ready: dep.Status.ReadyReplicas, Desired: ptrVal(dep.Spec.Replicas),
-					MatchLabels: dep.Spec.Selector.MatchLabels,
-				})
-			}
+	if cfg.Namespaces() == nil {
+		deps, err := cfg.clusterOperatorDeployments(ctx)
+		if err != nil {
+			log.Warn("Failed to list RHDH operator deployments: %v", err)
+		}
+		for _, dep := range deps {
+			allDeps = append(allDeps, toSummary(dep))
 		}
 	} else {
-		for _, ns := range namespaces {
-			list, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
-			if err == nil {
-				for _, dep := range list.Items {
-					allDeps = append(allDeps, deploymentSummary{
-						Namespace: dep.Namespace, Name: dep.Name,
-						Ready: dep.Status.ReadyReplicas, Desired: ptrVal(dep.Spec.Replicas),
-						MatchLabels: dep.Spec.Selector.MatchLabels,
-					})
-				}
+		deps, err := listScoped(ctx, cfg, "deployments", func(ctx context.Context, ns string) ([]appsv1.Deployment, error) {
+			list, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: operatorDeploymentLabel})
+			if err != nil {
+				return nil, err
 			}
+			return list.Items, nil
+		})
+		if err != nil {
+			log.Warn("Failed to list RHDH operator deployments: %v", err)
+		}
+		for _, dep := range deps {
+			allDeps = append(allDeps, toSummary(dep))
 		}
 	}
 
@@ -349,7 +355,14 @@ func (o *Operator) gatherBackstageCRs(ctx context.Context, cfg *Config, outDir s
 		Group: "rhdh.redhat.com", Version: version, Resource: "backstages",
 	}
 
-	items, err := listDynamic(ctx, cfg, backstageGVR)
+	// The cluster-wide listing is shared with namespace auto-detection; a
+	// scoped listing (--namespaces) is this collector's own.
+	var items []unstructured.Unstructured
+	if cfg.Namespaces() == nil {
+		items, err = cfg.clusterBackstageCRs(ctx, backstageGVR)
+	} else {
+		items, err = listDynamic(ctx, cfg, backstageGVR)
+	}
 	if err != nil {
 		writeCollectError(filepath.Join(crsDir, "all-backstage-crs.txt"), "list Backstage CRs", err)
 		return

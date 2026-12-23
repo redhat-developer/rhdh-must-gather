@@ -42,6 +42,10 @@ type Config struct {
 	// nsOnce/nsCache memoize ResolveNamespaces per run (see namespaces.go).
 	nsOnce  sync.Once
 	nsCache []string
+
+	// cluster caches cluster-wide listings shared by namespace resolution
+	// and the collectors (see clusterstate.go).
+	cluster clusterState
 }
 
 type Collector interface {

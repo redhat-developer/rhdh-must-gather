@@ -70,13 +70,16 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 		return 0
 	}
 
-	listAction := action.NewList(actionCfg)
-	listAction.AllNamespaces = true
-	if ns := cfg.Namespaces(); ns != nil {
+	// Cluster-wide listing is shared with namespace auto-detection; a scoped
+	// listing (--namespaces) is this collector's own.
+	var allReleases []release.Releaser
+	if cfg.Namespaces() == nil {
+		allReleases, err = cfg.allHelmReleases(ctx, actionCfg)
+	} else {
+		listAction := action.NewList(actionCfg)
 		listAction.AllNamespaces = false
+		allReleases, err = listAction.Run()
 	}
-
-	allReleases, err := listAction.Run()
 	if err != nil {
 		log.Warn("Failed to list Helm releases: %v", err)
 		writeCollectError(filepath.Join(helmDir, "all-rhdh-releases.txt"), "helm list", err)
@@ -279,31 +282,44 @@ func (h *Helm) gatherStandaloneDeployments(ctx context.Context, cfg *Config, hel
 	standaloneDir := filepath.Join(helmDir, "standalone")
 	client := cfg.Client.Clientset
 
-	selector := "app.kubernetes.io/managed-by=Helm"
-	namespaces := cfg.Namespaces()
-
+	// The cluster-wide deployment listing is shared with namespace
+	// auto-detection; a scoped listing (--namespaces) is this collector's
+	// own. StatefulSets have no second consumer and are always listed here.
 	var allDeps []appsv1.Deployment
 	var allSTS []appsv1.StatefulSet
-
-	if namespaces == nil {
-		deps, err := client.AppsV1().Deployments("").List(ctx, metav1.ListOptions{LabelSelector: selector})
-		if err == nil {
-			allDeps = deps.Items
+	if cfg.Namespaces() == nil {
+		deps, dErr := cfg.clusterHelmDeployments(ctx)
+		if dErr != nil {
+			log.Warn("Failed to list Helm-managed deployments: %v", dErr)
 		}
-		sts, err := client.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{LabelSelector: selector})
-		if err == nil {
+		allDeps = deps
+		sts, sErr := client.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
+		if sErr != nil {
+			log.Warn("Failed to list Helm-managed statefulsets: %v", sErr)
+		} else {
 			allSTS = sts.Items
 		}
 	} else {
-		for _, ns := range namespaces {
-			deps, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
-			if err == nil {
-				allDeps = append(allDeps, deps.Items...)
+		var dErr, sErr error
+		allDeps, dErr = listScoped(ctx, cfg, "deployments", func(ctx context.Context, ns string) ([]appsv1.Deployment, error) {
+			deps, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
+			if err != nil {
+				return nil, err
 			}
-			sts, err := client.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
-			if err == nil {
-				allSTS = append(allSTS, sts.Items...)
+			return deps.Items, nil
+		})
+		if dErr != nil {
+			log.Warn("Failed to list Helm-managed deployments: %v", dErr)
+		}
+		allSTS, sErr = listScoped(ctx, cfg, "statefulsets", func(ctx context.Context, ns string) ([]appsv1.StatefulSet, error) {
+			sts, err := client.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
+			if err != nil {
+				return nil, err
 			}
+			return sts.Items, nil
+		})
+		if sErr != nil {
+			log.Warn("Failed to list Helm-managed statefulsets: %v", sErr)
 		}
 	}
 

@@ -8,9 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/release"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/redhat-developer/rhdh-must-gather/internal/log"
@@ -55,7 +53,7 @@ func (c *Config) resolveNamespaces(ctx context.Context) []string {
 	return namespaces
 }
 
-func detectHelmNamespaces(_ context.Context, cfg *Config, nsSet map[string]struct{}) {
+func detectHelmNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
 	if cfg.HelmConfigFactory == nil && (cfg.Client == nil || cfg.Client.Config == nil) {
 		return
 	}
@@ -63,13 +61,7 @@ func detectHelmNamespaces(_ context.Context, cfg *Config, nsSet map[string]struc
 	if err != nil {
 		return
 	}
-	listAction := action.NewList(actionCfg)
-	listAction.AllNamespaces = true
-
-	releases, err := listAction.Run()
-	if err != nil {
-		return
-	}
+	releases, _ := cfg.allHelmReleases(ctx, actionCfg)
 
 	for _, rel := range releases {
 		acc, aErr := release.NewAccessor(rel)
@@ -84,15 +76,9 @@ func detectHelmNamespaces(_ context.Context, cfg *Config, nsSet map[string]struc
 }
 
 func detectStandaloneNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
-	client := cfg.Client.Clientset
-	deps, err := client.AppsV1().Deployments("").List(ctx, metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/managed-by=Helm",
-	})
-	if err != nil {
-		return
-	}
+	deps, _ := cfg.clusterHelmDeployments(ctx)
 
-	for _, dep := range deps.Items {
+	for _, dep := range deps {
 		// The must-gather exclusion keeps a Helm-deployed must-gather from
 		// being counted as an RHDH deployment, matching the Helm collector.
 		if isRHDHHelmWorkload(dep.Labels, dep.Spec.Template.Spec) && !isMustGatherName(dep.Name) {
@@ -102,14 +88,8 @@ func detectStandaloneNamespaces(ctx context.Context, cfg *Config, nsSet map[stri
 }
 
 func detectOperatorNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
-	client := cfg.Client.Clientset
-	deps, err := client.AppsV1().Deployments("").List(ctx, metav1.ListOptions{
-		LabelSelector: "app=rhdh-operator",
-	})
-	if err != nil {
-		return
-	}
-	for _, dep := range deps.Items {
+	deps, _ := cfg.clusterOperatorDeployments(ctx)
+	for _, dep := range deps {
 		nsSet[dep.Namespace] = struct{}{}
 		log.Info("Auto-detected RHDH operator namespace: %s", dep.Namespace)
 	}
@@ -127,11 +107,8 @@ func detectCRNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struc
 	gvr := schema.GroupVersionResource{
 		Group: "rhdh.redhat.com", Version: version, Resource: "backstages",
 	}
-	crs, err := dynClient.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return
-	}
-	for _, cr := range crs.Items {
+	crs, _ := cfg.clusterBackstageCRs(ctx, gvr)
+	for _, cr := range crs {
 		nsSet[cr.GetNamespace()] = struct{}{}
 	}
 }
