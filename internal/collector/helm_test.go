@@ -243,39 +243,11 @@ func TestIsSecretDocument(t *testing.T) {
 	}
 }
 
-func TestIsRHDHHelmWorkload(t *testing.T) {
-	tests := []struct {
-		name   string
-		labels map[string]string
-		want   bool
-	}{
-		{"helm chart label", map[string]string{"helm.sh/chart": "backstage-1.0.0"}, true},
-		{"app name label", map[string]string{"app.kubernetes.io/name": "rhdh"}, true},
-		{"instance label", map[string]string{"app.kubernetes.io/instance": "developer-hub"}, true},
-		{"unrelated labels", map[string]string{"app": "nginx"}, false},
-		{"empty labels", map[string]string{}, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Use empty PodSpec (no image matching)
-			got := isRHDHHelmWorkload(tt.labels, emptyPodSpec())
-			if got != tt.want {
-				t.Errorf("isRHDHHelmWorkload(%v) = %v, want %v", tt.labels, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestHelmName(t *testing.T) {
 	h := &Helm{}
 	if got := h.Name(); got != "helm" {
 		t.Errorf("Name() = %q, want helm", got)
 	}
-}
-
-func emptyPodSpec() corev1.PodSpec {
-	return corev1.PodSpec{}
 }
 
 func makeTestRelease(name, ns string, version int, chartName, chartVersion, appVersion, description string) *releasev1.Release {
@@ -441,68 +413,6 @@ func TestWorkloadKey(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("workloadKey(%q, %q, %q) = %q, want %q", tt.kind, tt.ns, tt.name, got, tt.want)
 		}
-	}
-}
-
-func TestIsRHDHHelmWorkload_ImageMatch(t *testing.T) {
-	tests := []struct {
-		name    string
-		podSpec corev1.PodSpec
-		want    bool
-	}{
-		{
-			name: "quay.io rhdh image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "backstage", Image: "quay.io/rhdh/rhdh-hub-rhel9:latest"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "registry.redhat.io rhdh image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "backstage", Image: "registry.redhat.io/rhdh/rhdh-rhel9-operator:1.5"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "ghcr.io backstage image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "backstage", Image: "ghcr.io/backstage/backstage:latest"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "rhdh init container image",
-			podSpec: corev1.PodSpec{
-				InitContainers: []corev1.Container{
-					{Name: "init", Image: "quay.io/rhdh/rhdh-hub-rhel9:latest"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "unrelated image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "app", Image: "postgres:15"},
-				},
-			},
-			want: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := isRHDHHelmWorkload(map[string]string{}, tt.podSpec)
-			if got != tt.want {
-				t.Errorf("isRHDHHelmWorkload() = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }
 

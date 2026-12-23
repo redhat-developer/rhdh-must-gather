@@ -46,8 +46,6 @@ var (
 	}
 )
 
-var rhdhNamePatterns = []string{"rhdh", "backstage", "developer-hub"}
-
 func (o *Operator) Run(ctx context.Context, cfg *Config) error {
 	log.Info("Starting Operator data collection...")
 	outDir := filepath.Join(cfg.BasePath, "operator")
@@ -521,21 +519,11 @@ func (o *Operator) handleDualWorkload(ctx context.Context, cfg *Config, ns, crNa
 func filterRHDHResources(items []unstructured.Unstructured) []unstructured.Unstructured {
 	var filtered []unstructured.Unstructured
 	for _, item := range items {
-		if isRHDHRelated(item.GetName()) {
+		if isRHDHName(item.GetName()) {
 			filtered = append(filtered, item)
 		}
 	}
 	return filtered
-}
-
-func isRHDHRelated(name string) bool {
-	lower := strings.ToLower(name)
-	for _, pattern := range rhdhNamePatterns {
-		if strings.Contains(lower, pattern) {
-			return true
-		}
-	}
-	return false
 }
 
 type tableColumn struct {

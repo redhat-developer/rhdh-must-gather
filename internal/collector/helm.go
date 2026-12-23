@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -35,12 +34,6 @@ type Helm struct{}
 func (h *Helm) Name() string { return "helm" }
 
 const helmTimestampLayout = "2006-01-02 15:04:05.999999999 -0700 MST"
-
-var (
-	rhdhPatternRE      = regexp.MustCompile(`(?i)(backstage|rhdh|developer-hub)`)
-	rhdhImagePatternRE = regexp.MustCompile(`(?i)(quay\.io/rhdh|registry\.redhat\.io/rhdh|ghcr\.io/backstage/backstage)`)
-	mustGatherRE       = regexp.MustCompile(`(?i)must-gather`)
-)
 
 func (h *Helm) Run(ctx context.Context, cfg *Config) error {
 	log.Info("Starting Helm data collection...")
@@ -97,7 +90,7 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 			continue
 		}
 		chartName := chartNameFromAccessor(acc)
-		if rhdhPatternRE.MatchString(chartName) && !mustGatherRE.MatchString(chartName) {
+		if isRHDHName(chartName) && !isMustGatherName(chartName) {
 			if cfg.ShouldInclude(acc.Namespace()) {
 				rhdhReleases = append(rhdhReleases, acc)
 			}
@@ -329,7 +322,7 @@ func (h *Helm) gatherStandaloneDeployments(ctx context.Context, cfg *Config, hel
 	var instances []standaloneInstance
 
 	for _, dep := range allDeps {
-		if !isRHDHHelmWorkload(dep.Labels, dep.Spec.Template.Spec) || mustGatherRE.MatchString(dep.Name) || deploymentHasContainer(&dep, okpContainer) {
+		if !isRHDHHelmWorkload(dep.Labels, dep.Spec.Template.Spec) || isMustGatherName(dep.Name) || deploymentHasContainer(&dep, okpContainer) {
 			continue
 		}
 		if processedWorkloads[workloadKey(KindDeployment, dep.Namespace, dep.Name)] || !cfg.ShouldInclude(dep.Namespace) {
@@ -348,7 +341,7 @@ func (h *Helm) gatherStandaloneDeployments(ctx context.Context, cfg *Config, hel
 	}
 
 	for _, sts := range allSTS {
-		if !isRHDHHelmWorkload(sts.Labels, sts.Spec.Template.Spec) || mustGatherRE.MatchString(sts.Name) {
+		if !isRHDHHelmWorkload(sts.Labels, sts.Spec.Template.Spec) || isMustGatherName(sts.Name) {
 			continue
 		}
 		if processedWorkloads[workloadKey(KindStatefulSet, sts.Namespace, sts.Name)] || !cfg.ShouldInclude(sts.Namespace) {
@@ -535,26 +528,6 @@ func newHelmActionConfig(cfg *Config, namespace string) (*action.Configuration, 
 		return nil, err
 	}
 	return actionCfg, nil
-}
-
-func isRHDHHelmWorkload(workloadLabels map[string]string, podSpec corev1.PodSpec) bool {
-	for _, key := range []string{"helm.sh/chart", "app.kubernetes.io/name", "app.kubernetes.io/instance"} {
-		if val, ok := workloadLabels[key]; ok && rhdhPatternRE.MatchString(val) {
-			return true
-		}
-	}
-
-	for _, c := range podSpec.Containers {
-		if rhdhImagePatternRE.MatchString(c.Image) {
-			return true
-		}
-	}
-	for _, c := range podSpec.InitContainers {
-		if rhdhImagePatternRE.MatchString(c.Image) {
-			return true
-		}
-	}
-	return false
 }
 
 func filterSecretsFromYAML(input string) string {

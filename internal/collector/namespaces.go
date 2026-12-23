@@ -10,7 +10,6 @@ import (
 
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/release"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -77,8 +76,8 @@ func detectHelmNamespaces(_ context.Context, cfg *Config, nsSet map[string]struc
 		if aErr != nil {
 			continue
 		}
-		chartName := strings.ToLower(chartNameFromAccessor(acc))
-		if strings.Contains(chartName, "backstage") || strings.Contains(chartName, "rhdh") || strings.Contains(chartName, "developer-hub") {
+		chartName := chartNameFromAccessor(acc)
+		if isRHDHName(chartName) && !isMustGatherName(chartName) {
 			nsSet[acc.Namespace()] = struct{}{}
 		}
 	}
@@ -93,16 +92,10 @@ func detectStandaloneNamespaces(ctx context.Context, cfg *Config, nsSet map[stri
 		return
 	}
 
-	rdhPattern := []string{"backstage", "rhdh", "developer-hub"}
-	imagePattern := []string{"quay.io/rhdh", "registry.redhat.io/rhdh", "ghcr.io/backstage/backstage"}
-
 	for _, dep := range deps.Items {
-		labels := dep.Labels
-		if matchesAnyPattern(labels["helm.sh/chart"], rdhPattern) ||
-			matchesAnyPattern(labels["app.kubernetes.io/name"], rdhPattern) ||
-			matchesAnyPattern(labels["app.kubernetes.io/instance"], rdhPattern) ||
-			containsImagePattern(dep.Spec.Template.Spec.Containers, imagePattern) ||
-			containsImagePattern(dep.Spec.Template.Spec.InitContainers, imagePattern) {
+		// The must-gather exclusion keeps a Helm-deployed must-gather from
+		// being counted as an RHDH deployment, matching the Helm collector.
+		if isRHDHHelmWorkload(dep.Labels, dep.Spec.Template.Spec) && !isMustGatherName(dep.Name) {
 			nsSet[dep.Namespace] = struct{}{}
 		}
 	}
@@ -167,26 +160,4 @@ func addOrchestratorNamespaces(cfg *Config, nsSet map[string]struct{}) {
 			log.Info("Added orchestrator namespace: %s", ns)
 		}
 	}
-}
-
-func matchesAnyPattern(value string, patterns []string) bool {
-	lower := strings.ToLower(value)
-	for _, p := range patterns {
-		if strings.Contains(lower, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsImagePattern(containers []corev1.Container, patterns []string) bool {
-	for _, c := range containers {
-		lower := strings.ToLower(c.Image)
-		for _, p := range patterns {
-			if strings.Contains(lower, p) {
-				return true
-			}
-		}
-	}
-	return false
 }
