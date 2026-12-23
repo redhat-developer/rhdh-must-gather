@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -18,8 +19,44 @@ import (
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
+	"helm.sh/helm/v4/pkg/action"
+	kubefake "helm.sh/helm/v4/pkg/kube/fake"
+	"k8s.io/client-go/discovery"
+
 	"github.com/redhat-developer/rhdh-must-gather/internal/kube"
 )
+
+// unreachableKubeClient makes Helm action list calls fail at the reachability
+// check, simulating an API server that cannot be reached.
+type unreachableKubeClient struct {
+	*kubefake.PrintingKubeClient
+}
+
+func (unreachableKubeClient) IsReachable() error {
+	return errors.New("cluster unreachable")
+}
+
+// unreachableHelmConfig returns an action configuration whose listing always
+// fails.
+func unreachableHelmConfig() *action.Configuration {
+	return &action.Configuration{
+		KubeClient: &unreachableKubeClient{PrintingKubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}},
+	}
+}
+
+// flakyDiscovery wraps a discovery client whose first ServerGroups call
+// fails, then delegates; used to pin transient-discovery retry behaviour.
+type flakyDiscovery struct {
+	discovery.DiscoveryInterface
+	calls *int32
+}
+
+func (f *flakyDiscovery) ServerGroups() (*metav1.APIGroupList, error) {
+	if atomic.AddInt32(f.calls, 1) == 1 {
+		return nil, errors.New("discovery down")
+	}
+	return f.DiscoveryInterface.ServerGroups()
+}
 
 // fakePodOps is a test double for the PodOps interface.
 type fakePodOps struct {

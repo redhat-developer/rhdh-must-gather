@@ -72,7 +72,10 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 
 	// The collector lists full releases on its own instead of sharing a
 	// memoized listing with detection: full release objects (chart, manifest,
-	// values) must stay garbage-collectable once this collector finishes.
+	// values) must stay garbage-collectable once this collector finishes. A
+	// successful cluster-wide listing is shared with namespace detection as
+	// small refs before the full objects go out of scope; a scoped listing is
+	// not, because it does not cover the cluster.
 	listAction := action.NewList(actionCfg)
 	listAction.AllNamespaces = true
 	if ns := cfg.Namespaces(); ns != nil {
@@ -84,6 +87,9 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 		log.Warn("Failed to list Helm releases: %v", err)
 		writeCollectError(filepath.Join(helmDir, "all-rhdh-releases.txt"), "helm list", err)
 		return 0
+	}
+	if listAction.AllNamespaces {
+		cfg.warmHelmReleaseRefs(allReleases)
 	}
 
 	var rhdhReleases []release.Accessor

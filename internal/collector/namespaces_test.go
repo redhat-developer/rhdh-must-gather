@@ -450,3 +450,66 @@ func TestDetectOperatorNamespaces_ListErrorIsDegraded(t *testing.T) {
 		t.Error("expected the listing error to surface for retry")
 	}
 }
+
+// TestResolveNamespaces_RetriesAfterDiscoveryFailure pins the
+// transient-discovery contract: a failed discovery request degrades the
+// resolution instead of being mistaken for an absent API group, and the next
+// consumer retries it once discovery recovers.
+func TestResolveNamespaces_RetriesAfterDiscoveryFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	backstageGVR := schema.GroupVersionResource{
+		Group: "rhdh.redhat.com", Version: "v1alpha5", Resource: "backstages",
+	}
+	cr := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "rhdh.redhat.com/v1alpha5",
+			"kind":       "Backstage",
+			"metadata": map[string]any{
+				"name":      "my-backstage",
+				"namespace": "cr-ns",
+			},
+		},
+	}
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("rhdh.redhat.com/v1alpha5"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{backstageGVR: "BackstageList"},
+			cr,
+		),
+	)
+	emptyStore := storage.Init(driver.NewMemory())
+	cfg.HelmConfigFactory = func(_ string) (*action.Configuration, error) {
+		return &action.Configuration{Releases: emptyStore, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}, nil
+	}
+	var discoveryCalls int32
+	cfg.Client.Discovery = &flakyDiscovery{DiscoveryInterface: cfg.Client.Discovery, calls: &discoveryCalls}
+
+	first := cfg.ResolveNamespaces(context.Background())
+	if slices.Contains(first, "cr-ns") {
+		t.Fatalf("first resolution = %v, want it to miss cr-ns while discovery is down", first)
+	}
+
+	// Discovery recovered: the next consumer retries and finds the CR
+	// namespace.
+	second := cfg.ResolveNamespaces(context.Background())
+	if !slices.Contains(second, "cr-ns") {
+		t.Fatalf("second resolution = %v, want cr-ns after discovery recovered", second)
+	}
+}
+
+// TestDetectHelmNamespaces_DegradedOnListingFailure pins that a failed Helm
+// listing is an error, so the resolution that consumes it is retried rather
+// than memoized.
+func TestDetectHelmNamespaces_DegradedOnListingFailure(t *testing.T) {
+	cfg := newTestConfig(t, t.TempDir())
+	cfg.HelmConfigFactory = func(string) (*action.Configuration, error) {
+		return unreachableHelmConfig(), nil
+	}
+
+	nsSet := make(map[string]struct{})
+	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err == nil {
+		t.Error("expected the listing failure to surface for retry")
+	}
+}

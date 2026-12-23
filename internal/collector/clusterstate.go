@@ -16,8 +16,12 @@ import (
 // auto-detection (via Config.ResolveNamespaces) and the collectors that
 // collect the same resources. A successful listing runs at most once per run
 // — the first caller warms the cache, everyone else reuses it — so collectors
-// and detection always agree on what the cluster looked like, and the API
-// server sees one list call instead of one per consumer.
+// and detection agree on what the cluster looked like, and the API server
+// sees one list call instead of one per consumer. For Helm releases the Helm
+// collector's successful cluster-wide listing is projected and cached
+// directly (warmHelmReleaseRefs); when the collector did not run, listed only
+// target namespaces, or failed, detection falls back to its own listing,
+// which can observe different cluster state.
 //
 // Failures are NOT cached: the next consumer retries with its own context, so
 // a transient API error degrades only the consumers that ran while it was
@@ -56,6 +60,18 @@ func (m *memoList[T]) get(ctx context.Context, list func(context.Context) ([]T, 
 	return items, nil
 }
 
+// warm caches items projected from a listing a consumer already did, so the
+// next consumer does not list again. Warming a memo that already holds a
+// successful listing is a no-op: the first result wins.
+func (m *memoList[T]) warm(items []T) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.done {
+		m.items = items
+		m.done = true
+	}
+}
+
 // clusterState caches the shared cluster-wide listings for one run.
 type clusterState struct {
 	helmReleaseRefs     memoList[helmReleaseRef]
@@ -75,9 +91,12 @@ type helmReleaseRef struct {
 	chartName string
 }
 
-// rhdhHelmReleaseRefs lists Helm releases across all namespaces once per run
-// and projects the RHDH ones to small refs. Shared by every namespace
-// resolution attempt.
+// rhdhHelmReleaseRefs returns the RHDH Helm releases as small refs, listing
+// them across all namespaces at most once per run. The Helm collector warms
+// the memo from its own successful cluster-wide listing (warmHelmReleaseRefs)
+// so the run usually pays for one listing; when the collector did not run,
+// listed only target namespaces, or failed, this issues an independent
+// listing, which can observe different cluster state.
 func (c *Config) rhdhHelmReleaseRefs(ctx context.Context, actionCfg *action.Configuration) ([]helmReleaseRef, error) {
 	return c.cluster.helmReleaseRefs.get(ctx, func(ctx context.Context) ([]helmReleaseRef, error) {
 		listAction := action.NewList(actionCfg)
@@ -86,19 +105,35 @@ func (c *Config) rhdhHelmReleaseRefs(ctx context.Context, actionCfg *action.Conf
 		if err != nil {
 			return nil, err
 		}
-		var refs []helmReleaseRef
-		for _, rel := range releases {
-			acc, aErr := release.NewAccessor(rel)
-			if aErr != nil {
-				continue
-			}
-			chartName := chartNameFromAccessor(acc)
-			if isRHDHName(chartName) && !isMustGatherName(chartName) {
-				refs = append(refs, helmReleaseRef{namespace: acc.Namespace(), chartName: chartName})
-			}
-		}
-		return refs, nil
+		return rhdhReleaseRefs(releases), nil
 	})
+}
+
+// warmHelmReleaseRefs caches the refs of a cluster-wide listing the Helm
+// collector already did, so namespace detection reuses it instead of issuing
+// a second listing. Scoped listings must not warm the memo: they do not
+// cover the cluster.
+func (c *Config) warmHelmReleaseRefs(releases []release.Releaser) {
+	c.cluster.helmReleaseRefs.warm(rhdhReleaseRefs(releases))
+}
+
+// rhdhReleaseRefs projects releases down to the small refs detection needs:
+// namespace and chart name of RHDH releases only. Full release objects carry
+// every release's chart, rendered manifest and values, so caching those would
+// pin them in memory through the heavy collectors that follow.
+func rhdhReleaseRefs(releases []release.Releaser) []helmReleaseRef {
+	var refs []helmReleaseRef
+	for _, rel := range releases {
+		acc, aErr := release.NewAccessor(rel)
+		if aErr != nil {
+			continue
+		}
+		chartName := chartNameFromAccessor(acc)
+		if isRHDHName(chartName) && !isMustGatherName(chartName) {
+			refs = append(refs, helmReleaseRef{namespace: acc.Namespace(), chartName: chartName})
+		}
+	}
+	return refs
 }
 
 // clusterHelmDeployments lists Helm-managed deployments across all

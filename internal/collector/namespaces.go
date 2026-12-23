@@ -3,6 +3,7 @@ package collector
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/redhat-developer/rhdh-must-gather/internal/kube"
 	"github.com/redhat-developer/rhdh-must-gather/internal/log"
 )
 
@@ -137,16 +139,20 @@ func detectOperatorNamespaces(ctx context.Context, cfg *Config, nsSet map[string
 }
 
 // detectCRNamespaces adds namespaces holding Backstage CRs. A missing
-// dynamic client or rhdh.redhat.com API group is a normal cluster state
-// (e.g. no operator installed), not a failure.
+// dynamic client or an absent rhdh.redhat.com API group is a normal cluster
+// state (e.g. no operator installed), not a failure; a failed discovery
+// request is transient and surfaces so the resolution is retried.
 func detectCRNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) error {
 	dynClient := cfg.Client.Dynamic
 	if dynClient == nil {
 		return nil
 	}
 	version, err := cfg.Client.PreferredVersion("rhdh.redhat.com")
-	if err != nil {
+	switch {
+	case errors.Is(err, kube.ErrAPIGroupNotFound):
 		return nil
+	case err != nil:
+		return err
 	}
 	gvr := schema.GroupVersionResource{
 		Group: "rhdh.redhat.com", Version: version, Resource: "backstages",

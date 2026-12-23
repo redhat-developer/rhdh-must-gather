@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"helm.sh/helm/v4/pkg/action"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
+	"helm.sh/helm/v4/pkg/release"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage"
 	"helm.sh/helm/v4/pkg/storage/driver"
@@ -191,5 +194,135 @@ func TestRhdhHelmReleaseRefs(t *testing.T) {
 	}
 	if !slices.Equal(again, refs) {
 		t.Errorf("second call = %v, want %v", again, refs)
+	}
+}
+
+func TestMemoList_Warm(t *testing.T) {
+	var m memoList[string]
+
+	m.warm([]string{"shared"})
+
+	// The warmed items are returned without running the lister.
+	got, err := m.get(context.Background(), func(context.Context) ([]string, error) {
+		return nil, errors.New("lister must not run")
+	})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !slices.Equal(got, []string{"shared"}) {
+		t.Errorf("get = %v, want the warmed [shared]", got)
+	}
+
+	// Warming again does not replace the first successful result.
+	m.warm([]string{"other"})
+	got, _ = m.get(context.Background(), func(context.Context) ([]string, error) {
+		return nil, errors.New("lister must not run")
+	})
+	if !slices.Equal(got, []string{"shared"}) {
+		t.Errorf("get = %v, want the first warmed [shared]", got)
+	}
+}
+
+// TestRhdhReleaseRefs pins the projection: only RHDH releases survive, as
+// namespace and chart name, and releases the accessor cannot wrap are
+// skipped.
+func TestRhdhReleaseRefs(t *testing.T) {
+	rhdhRel := makeTestRelease("rhdh", "rhdh-ns", 1, "backstage", "1.5.0", "1.4.0", "")
+	mustGatherRel := makeTestRelease("rhdh-must-gather", "rhdh-ns", 1, "rhdh-must-gather", "1.0.0", "1.0.0", "")
+	nginxRel := makeTestRelease("nginx", "rhdh-ns", 1, "nginx", "1.0.0", "1.0.0", "")
+
+	refs := rhdhReleaseRefs([]release.Releaser{nil, rhdhRel, mustGatherRel, nginxRel})
+
+	want := []helmReleaseRef{{namespace: "rhdh-ns", chartName: "backstage"}}
+	if !slices.Equal(refs, want) {
+		t.Errorf("refs = %v, want %v", refs, want)
+	}
+}
+
+// TestRhdhHelmReleaseRefs_ListFailureNotCached pins the fallback semantics:
+// a failed listing surfaces to the caller and is not cached, so a later
+// consumer with a working configuration retries and succeeds.
+func TestRhdhHelmReleaseRefs_ListFailureNotCached(t *testing.T) {
+	cfg := newTestConfig(t, t.TempDir())
+
+	_, err := cfg.rhdhHelmReleaseRefs(context.Background(), unreachableHelmConfig())
+	if err == nil {
+		t.Fatal("expected the listing failure to surface")
+	}
+
+	store := storage.Init(driver.NewMemory())
+	_ = store.Create(makeTestRelease("rhdh", "rhdh-ns", 1, "backstage", "1.5.0", "1.4.0", ""))
+	good := &action.Configuration{Releases: store, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}
+
+	refs, err := cfg.rhdhHelmReleaseRefs(context.Background(), good)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(refs) != 1 || refs[0].namespace != "rhdh-ns" {
+		t.Errorf("refs = %v, want [{rhdh-ns backstage}]", refs)
+	}
+}
+
+// TestGatherNativeReleases_WarmsDetectionRefs pins the sharing between the
+// Helm collector and namespace detection: after a successful cluster-wide
+// listing, detection reuses the projected refs instead of listing again.
+func TestGatherNativeReleases_WarmsDetectionRefs(t *testing.T) {
+	dir := t.TempDir()
+	store := storage.Init(driver.NewMemory())
+	_ = store.Create(makeTestRelease("rhdh", "rhdh-ns", 1, "backstage", "1.5.0", "1.4.0", ""))
+	cfg := newTestConfig(t, dir)
+	cfg.HelmConfigFactory = func(string) (*action.Configuration, error) {
+		return &action.Configuration{Releases: store, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}, nil
+	}
+
+	h := &Helm{}
+	helmDir := filepath.Join(dir, "helm")
+	_ = os.MkdirAll(helmDir, 0o755)
+	if count := h.gatherNativeReleases(context.Background(), cfg, helmDir, map[string]bool{}, map[string]bool{}); count != 1 {
+		t.Fatalf("gatherNativeReleases count = %d, want 1", count)
+	}
+
+	// Detection must reuse the warmed refs: the factory now returns an
+	// unreachable client, so a second listing would fail.
+	cfg.HelmConfigFactory = func(string) (*action.Configuration, error) {
+		return unreachableHelmConfig(), nil
+	}
+	nsSet := make(map[string]struct{})
+	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectHelmNamespaces: %v", err)
+	}
+	if _, ok := nsSet["rhdh-ns"]; !ok {
+		t.Error("expected rhdh-ns to come from the warmed refs")
+	}
+}
+
+// TestGatherNativeReleases_ScopedListingDoesNotWarm pins that a scoped
+// (--namespaces) listing never warms the cluster-wide refs memo: detection
+// still lists on its own.
+func TestGatherNativeReleases_ScopedListingDoesNotWarm(t *testing.T) {
+	dir := t.TempDir()
+	store := storage.Init(driver.NewMemory())
+	_ = store.Create(makeTestRelease("rhdh", "other-ns", 1, "backstage", "1.5.0", "1.4.0", ""))
+	cfg := newTestConfig(t, dir)
+	cfg.TargetNamespaces = []string{"rhdh-ns"}
+	cfg.HelmConfigFactory = func(string) (*action.Configuration, error) {
+		return &action.Configuration{Releases: store, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}, nil
+	}
+
+	h := &Helm{}
+	helmDir := filepath.Join(dir, "helm")
+	_ = os.MkdirAll(helmDir, 0o755)
+	if count := h.gatherNativeReleases(context.Background(), cfg, helmDir, map[string]bool{}, map[string]bool{}); count != 0 {
+		t.Fatalf("gatherNativeReleases count = %d, want 0 for filtered namespace", count)
+	}
+
+	// The memo was not warmed: detection still lists (and the unreachable
+	// factory makes that visible as an error).
+	cfg.HelmConfigFactory = func(string) (*action.Configuration, error) {
+		return unreachableHelmConfig(), nil
+	}
+	nsSet := make(map[string]struct{})
+	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err == nil {
+		t.Error("expected detection to list on its own after a scoped gather")
 	}
 }
