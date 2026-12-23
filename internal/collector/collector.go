@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -37,6 +38,10 @@ type Config struct {
 	HeapDumpInstances string
 	PodOps            PodOps
 	HelmConfigFactory func(namespace string) (*action.Configuration, error)
+
+	// nsOnce/nsCache memoize ResolveNamespaces per run (see namespaces.go).
+	nsOnce  sync.Once
+	nsCache []string
 }
 
 type Collector interface {
