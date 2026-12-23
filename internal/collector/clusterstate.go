@@ -14,14 +14,17 @@ import (
 
 // Cluster-wide listings that more than one consumer needs: namespace
 // auto-detection (via Config.ResolveNamespaces) and the collectors that
-// collect the same resources. Each listing runs at most once per run — the
-// first caller warms the cache, everyone else reuses it — so collectors and
-// detection always agree on what the cluster looked like, and the API server
-// sees one list call instead of one per consumer.
+// collect the same resources. A successful listing runs at most once per run
+// — the first caller warms the cache, everyone else reuses it — so collectors
+// and detection always agree on what the cluster looked like, and the API
+// server sees one list call instead of one per consumer.
+//
+// Failures are NOT cached: the next consumer retries with its own context, so
+// a transient API error degrades only the consumers that ran while it was
+// down, not the whole run.
 //
 // The memos live on the per-run Config, so they never leak across runs or
-// tests. Errors are cached alongside the items: a failed listing degrades
-// every consumer the same way, instead of the current caller winning.
+// tests.
 
 // helmManagedByLabel selects workloads managed by Helm.
 const helmManagedByLabel = "app.kubernetes.io/managed-by=Helm"
@@ -30,32 +33,71 @@ const helmManagedByLabel = "app.kubernetes.io/managed-by=Helm"
 const operatorDeploymentLabel = "app=rhdh-operator"
 
 type memoList[T any] struct {
-	once  sync.Once
+	mu    sync.Mutex
+	done  bool
 	items []T
-	err   error
 }
 
+// get returns the cached items, or runs list when no successful listing has
+// happened yet. A failed listing is returned to the caller and not cached,
+// leaving the next consumer free to retry it.
 func (m *memoList[T]) get(ctx context.Context, list func(context.Context) ([]T, error)) ([]T, error) {
-	m.once.Do(func() { m.items, m.err = list(ctx) })
-	return m.items, m.err
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.done {
+		return m.items, nil
+	}
+	items, err := list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.items = items
+	m.done = true
+	return items, nil
 }
 
 // clusterState caches the shared cluster-wide listings for one run.
 type clusterState struct {
-	helmReleases        memoList[release.Releaser]
+	helmReleaseRefs     memoList[helmReleaseRef]
 	helmDeployments     memoList[appsv1.Deployment]
 	operatorDeployments memoList[appsv1.Deployment]
 	backstageCRs        memoList[unstructured.Unstructured]
 }
 
-// allHelmReleases lists Helm releases across all namespaces using the given
-// action configuration, once per run. Shared by namespace auto-detection and
-// the Helm collector.
-func (c *Config) allHelmReleases(ctx context.Context, actionCfg *action.Configuration) ([]release.Releaser, error) {
-	return c.cluster.helmReleases.get(ctx, func(ctx context.Context) ([]release.Releaser, error) {
+// helmReleaseRef is the projection of an RHDH Helm release that namespace
+// detection needs. Only these small refs are cached for the run: full release
+// objects carry every release's chart, rendered manifest and values, so
+// caching those would pin them in memory through the heavy collectors that
+// follow. The Helm collector lists full releases on its own and drops them
+// when it finishes.
+type helmReleaseRef struct {
+	namespace string
+	chartName string
+}
+
+// rhdhHelmReleaseRefs lists Helm releases across all namespaces once per run
+// and projects the RHDH ones to small refs. Shared by every namespace
+// resolution attempt.
+func (c *Config) rhdhHelmReleaseRefs(ctx context.Context, actionCfg *action.Configuration) ([]helmReleaseRef, error) {
+	return c.cluster.helmReleaseRefs.get(ctx, func(ctx context.Context) ([]helmReleaseRef, error) {
 		listAction := action.NewList(actionCfg)
 		listAction.AllNamespaces = true
-		return listAction.Run()
+		releases, err := listAction.Run()
+		if err != nil {
+			return nil, err
+		}
+		var refs []helmReleaseRef
+		for _, rel := range releases {
+			acc, aErr := release.NewAccessor(rel)
+			if aErr != nil {
+				continue
+			}
+			chartName := chartNameFromAccessor(acc)
+			if isRHDHName(chartName) && !isMustGatherName(chartName) {
+				refs = append(refs, helmReleaseRef{namespace: acc.Namespace(), chartName: chartName})
+			}
+		}
+		return refs, nil
 	})
 }
 

@@ -32,8 +32,10 @@ func writeResource(path string, obj any) {
 }
 
 // writeSimpleTable writes a fixed-width text table to path: every column is
-// left-padded to its width except the last. When rows is empty, emptyMsg (if
-// non-empty) is written instead of the rows.
+// left-padded to its width except the last, which stays unpadded unless a
+// width is given for it too (len(widths) == len(cells)), preserving output
+// that padded every column. When rows is empty, emptyMsg (if non-empty) is
+// written instead of the rows.
 func writeSimpleTable(path string, widths []int, header []string, rows [][]string, emptyMsg string) error {
 	var sb strings.Builder
 	writeSimpleRow(&sb, widths, header)
@@ -48,12 +50,20 @@ func writeSimpleTable(path string, widths []int, header []string, rows [][]strin
 }
 
 func writeSimpleRow(sb *strings.Builder, widths []int, cells []string) {
+	last := len(cells) - 1
 	for i, cell := range cells {
-		if i == len(cells)-1 {
+		switch {
+		case i == last && len(widths) == last:
+			// No width for the last column: terminate the line unpadded.
 			fmt.Fprintf(sb, "%s\n", cell)
 			return
+		case i == last:
+			// The last column has a width: pad it like every other column.
+			fmt.Fprintf(sb, "%-*s\n", widths[i], cell)
+			return
+		default:
+			fmt.Fprintf(sb, "%-*s ", widths[i], cell)
 		}
-		fmt.Fprintf(sb, "%-*s ", widths[i], cell)
 	}
 }
 

@@ -3,9 +3,15 @@ package collector
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 
+	"helm.sh/helm/v4/pkg/action"
+	kubefake "helm.sh/helm/v4/pkg/kube/fake"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -39,25 +45,41 @@ func TestMemoList(t *testing.T) {
 		}
 	})
 
-	t.Run("caches errors alongside items", func(t *testing.T) {
+	t.Run("failures are not cached and the next consumer retries", func(t *testing.T) {
 		var m memoList[string]
-		wantErr := errors.New("api down")
+		wantErr := errors.New("transient api error")
 		calls := 0
 		list := func(context.Context) ([]string, error) {
 			calls++
-			return nil, wantErr
+			if calls == 1 {
+				return nil, wantErr
+			}
+			return []string{"recovered"}, nil
 		}
 
 		_, err := m.get(context.Background(), list)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("first get error = %v, want %v", err, wantErr)
 		}
-		_, err = m.get(context.Background(), list)
-		if !errors.Is(err, wantErr) {
-			t.Fatalf("second get error = %v, want %v", err, wantErr)
+
+		items, err := m.get(context.Background(), list)
+		if err != nil {
+			t.Fatalf("second get: %v", err)
 		}
-		if calls != 1 {
-			t.Errorf("lister ran %d times, want 1", calls)
+		if !slices.Equal(items, []string{"recovered"}) {
+			t.Errorf("second get = %v, want [recovered]", items)
+		}
+		if calls != 2 {
+			t.Errorf("lister ran %d times, want 2 (failure retried)", calls)
+		}
+
+		// The successful listing is cached from here on.
+		again, err := m.get(context.Background(), list)
+		if err != nil {
+			t.Fatalf("third get: %v", err)
+		}
+		if calls != 2 || !slices.Equal(again, items) {
+			t.Errorf("third get = %v after %d calls, want cached %v after 2 calls", again, calls, items)
 		}
 	})
 
@@ -96,7 +118,9 @@ func TestClusterListingsSharedAcrossConsumers(t *testing.T) {
 
 	// Consumer 1: namespace auto-detection.
 	nsSet := make(map[string]struct{})
-	detectStandaloneNamespaces(context.Background(), cfg, nsSet)
+	if err := detectStandaloneNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectStandaloneNamespaces: %v", err)
+	}
 	if _, ok := nsSet["rhdh-ns"]; !ok {
 		t.Fatal("expected rhdh-ns from detection")
 	}
@@ -119,5 +143,53 @@ func TestClusterListingsSharedAcrossConsumers(t *testing.T) {
 	}
 	if len(freshDeps) != 1 {
 		t.Errorf("fresh Config listing = %d deployments, want 1", len(freshDeps))
+	}
+}
+
+// TestRhdhHelmReleaseRefs pins the projection the helm release memo caches:
+// only RHDH releases survive, reduced to namespace and chart name, so the
+// run never pins full release objects (chart, manifest, values) in memory.
+//
+// All releases share one namespace because helm's memory driver lists only
+// the namespace of the most recently created release.
+func TestRhdhHelmReleaseRefs(t *testing.T) {
+	rhdhRel := makeTestRelease("rhdh", "rhdh-ns", 1, "backstage", "1.5.0", "1.4.0", "")
+	mustGatherRel := makeTestRelease("rhdh-must-gather", "rhdh-ns", 1, "rhdh-must-gather", "1.0.0", "1.0.0", "")
+	nginxRel := makeTestRelease("nginx", "rhdh-ns", 1, "nginx", "1.0.0", "1.0.0", "")
+
+	store := storage.Init(driver.NewMemory())
+	for _, rel := range []*releasev1.Release{rhdhRel, mustGatherRel, nginxRel} {
+		_ = store.Create(rel)
+	}
+	actionCfg := &action.Configuration{Releases: store, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}
+
+	cfg := newTestConfig(t, t.TempDir())
+	cfg.HelmConfigFactory = func(_ string) (*action.Configuration, error) {
+		return actionCfg, nil
+	}
+	actionConf, err := cfg.helmActionConfig("")
+	if err != nil {
+		t.Fatalf("helmActionConfig: %v", err)
+	}
+
+	refs, err := cfg.rhdhHelmReleaseRefs(context.Background(), actionConf)
+	if err != nil {
+		t.Fatalf("rhdhHelmReleaseRefs: %v", err)
+	}
+
+	if len(refs) != 1 {
+		t.Fatalf("refs = %v, want only the RHDH release (must-gather and nginx excluded)", refs)
+	}
+	if refs[0].namespace != "rhdh-ns" || refs[0].chartName != "backstage" {
+		t.Errorf("ref = %+v, want {rhdh-ns backstage}", refs[0])
+	}
+
+	// Memoized: a second consumer gets the same refs without re-listing.
+	again, err := cfg.rhdhHelmReleaseRefs(context.Background(), actionConf)
+	if err != nil {
+		t.Fatalf("second rhdhHelmReleaseRefs: %v", err)
+	}
+	if !slices.Equal(again, refs) {
+		t.Errorf("second call = %v, want %v", again, refs)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"helm.sh/helm/v4/pkg/release"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/redhat-developer/rhdh-must-gather/internal/log"
@@ -21,12 +20,24 @@ import (
 // detected-namespaces.txt artifact, which is why collectors consuming the
 // result must run after the orchestrator collector.
 //
-// The result is memoized on the Config: detection runs at most once per run
-// and every collector sees the same list. Callers must not mutate the
-// returned slice.
+// A complete resolution is memoized on the Config: detection runs at most
+// once per run and every collector sees the same list. When a detection step
+// fails, the incomplete result is returned but NOT memoized, so the next
+// consumer retries it — successful listings stay memoized across attempts,
+// only the failed ones are re-issued. Callers must not mutate the returned
+// slice.
 func (c *Config) ResolveNamespaces(ctx context.Context) []string {
-	c.nsOnce.Do(func() { c.nsCache = c.resolveNamespaces(ctx) })
-	return c.nsCache
+	c.nsMu.Lock()
+	defer c.nsMu.Unlock()
+	if c.nsResolved {
+		return c.nsCache
+	}
+	namespaces, degraded := c.resolveNamespaces(ctx)
+	if !degraded {
+		c.nsCache = namespaces
+		c.nsResolved = true
+	}
+	return namespaces
 }
 
 // writeNoNamespaces records the degraded "nothing detected" case in the
@@ -38,20 +49,32 @@ func writeNoNamespaces(outDir string) {
 		[]byte("No namespaces detected\n"), 0o644)
 }
 
-func (c *Config) resolveNamespaces(ctx context.Context) []string {
+func (c *Config) resolveNamespaces(ctx context.Context) ([]string, bool) {
 	targetNS := c.Namespaces()
 	if len(targetNS) > 0 {
 		log.Info("Inspecting targeted namespaces: %s", strings.Join(targetNS, ", "))
-		return targetNS
+		return targetNS, false
 	}
 
 	log.Info("Auto-detecting namespaces with RHDH deployments...")
 	nsSet := make(map[string]struct{})
+	degraded := false
 
-	detectHelmNamespaces(ctx, c, nsSet)
-	detectStandaloneNamespaces(ctx, c, nsSet)
-	detectOperatorNamespaces(ctx, c, nsSet)
-	detectCRNamespaces(ctx, c, nsSet)
+	// A failed listing makes the result incomplete, so it is not memoized
+	// and the next consumer retries; unavailability guards (no Helm config,
+	// no dynamic client, no rhdh.redhat.com API group) are normal cluster
+	// states, not failures.
+	for _, detect := range []func(context.Context, *Config, map[string]struct{}) error{
+		detectHelmNamespaces,
+		detectStandaloneNamespaces,
+		detectOperatorNamespaces,
+		detectCRNamespaces,
+	} {
+		if err := detect(ctx, c, nsSet); err != nil {
+			degraded = true
+			log.Warn("%v; namespace detection is incomplete and will be retried by the next collector", err)
+		}
+	}
 	addOrchestratorNamespaces(c, nsSet)
 
 	namespaces := make([]string, 0, len(nsSet))
@@ -59,67 +82,83 @@ func (c *Config) resolveNamespaces(ctx context.Context) []string {
 		namespaces = append(namespaces, ns)
 	}
 	sort.Strings(namespaces)
-	return namespaces
+	return namespaces, degraded
 }
 
-func detectHelmNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
+// detectHelmNamespaces adds the namespaces of RHDH Helm releases. A missing
+// Helm configuration is a normal cluster state, not a failure.
+func detectHelmNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) error {
 	if cfg.HelmConfigFactory == nil && (cfg.Client == nil || cfg.Client.Config == nil) {
-		return
+		return nil
 	}
 	actionCfg, err := cfg.helmActionConfig("")
 	if err != nil {
-		return
+		return nil
 	}
-	releases, _ := cfg.allHelmReleases(ctx, actionCfg)
-
-	for _, rel := range releases {
-		acc, aErr := release.NewAccessor(rel)
-		if aErr != nil {
-			continue
-		}
-		chartName := chartNameFromAccessor(acc)
-		if isRHDHName(chartName) && !isMustGatherName(chartName) {
-			nsSet[acc.Namespace()] = struct{}{}
-		}
+	refs, err := cfg.rhdhHelmReleaseRefs(ctx, actionCfg)
+	if err != nil {
+		return err
 	}
+	for _, ref := range refs {
+		nsSet[ref.namespace] = struct{}{}
+	}
+	return nil
 }
 
-func detectStandaloneNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
-	deps, _ := cfg.clusterHelmDeployments(ctx)
-
+// detectStandaloneNamespaces adds namespaces holding Helm-managed
+// deployments that look like RHDH. The must-gather exclusion keeps a
+// Helm-deployed must-gather from being counted as an RHDH deployment,
+// matching the Helm collector.
+func detectStandaloneNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) error {
+	deps, err := cfg.clusterHelmDeployments(ctx)
+	if err != nil {
+		return err
+	}
 	for _, dep := range deps {
-		// The must-gather exclusion keeps a Helm-deployed must-gather from
-		// being counted as an RHDH deployment, matching the Helm collector.
 		if isRHDHHelmWorkload(dep.Labels, dep.Spec.Template.Spec) && !isMustGatherName(dep.Name) {
 			nsSet[dep.Namespace] = struct{}{}
 		}
 	}
+	return nil
 }
 
-func detectOperatorNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
-	deps, _ := cfg.clusterOperatorDeployments(ctx)
+// detectOperatorNamespaces adds namespaces holding the RHDH operator
+// deployment.
+func detectOperatorNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) error {
+	deps, err := cfg.clusterOperatorDeployments(ctx)
+	if err != nil {
+		return err
+	}
 	for _, dep := range deps {
 		nsSet[dep.Namespace] = struct{}{}
 		log.Info("Auto-detected RHDH operator namespace: %s", dep.Namespace)
 	}
+	return nil
 }
 
-func detectCRNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
+// detectCRNamespaces adds namespaces holding Backstage CRs. A missing
+// dynamic client or rhdh.redhat.com API group is a normal cluster state
+// (e.g. no operator installed), not a failure.
+func detectCRNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) error {
 	dynClient := cfg.Client.Dynamic
 	if dynClient == nil {
-		return
+		return nil
 	}
 	version, err := cfg.Client.PreferredVersion("rhdh.redhat.com")
 	if err != nil {
-		return
+		return nil
 	}
 	gvr := schema.GroupVersionResource{
 		Group: "rhdh.redhat.com", Version: version, Resource: "backstages",
 	}
-	crs, _ := cfg.clusterBackstageCRs(ctx, gvr)
+	crs, err := cfg.clusterBackstageCRs(ctx, gvr)
+	if err != nil {
+		return err
+	}
 	for _, cr := range crs {
 		nsSet[cr.GetNamespace()] = struct{}{}
 	}
+	return nil
 }
 
 // addOrchestratorNamespaces merges the orchestrator collector's

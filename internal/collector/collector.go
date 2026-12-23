@@ -39,9 +39,12 @@ type Config struct {
 	PodOps            PodOps
 	HelmConfigFactory func(namespace string) (*action.Configuration, error)
 
-	// nsOnce/nsCache memoize ResolveNamespaces per run (see namespaces.go).
-	nsOnce  sync.Once
-	nsCache []string
+	// nsMu/nsCache/nsResolved memoize ResolveNamespaces per run (see
+	// namespaces.go). A resolution with failed detection steps is not
+	// memoized, so a later consumer retries it.
+	nsMu       sync.Mutex
+	nsCache    []string
+	nsResolved bool
 
 	// cluster caches cluster-wide listings shared by namespace resolution
 	// and the collectors (see clusterstate.go).

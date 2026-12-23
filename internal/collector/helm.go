@@ -70,16 +70,16 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 		return 0
 	}
 
-	// Cluster-wide listing is shared with namespace auto-detection; a scoped
-	// listing (--namespaces) is this collector's own.
-	var allReleases []release.Releaser
-	if cfg.Namespaces() == nil {
-		allReleases, err = cfg.allHelmReleases(ctx, actionCfg)
-	} else {
-		listAction := action.NewList(actionCfg)
+	// The collector lists full releases on its own instead of sharing a
+	// memoized listing with detection: full release objects (chart, manifest,
+	// values) must stay garbage-collectable once this collector finishes.
+	listAction := action.NewList(actionCfg)
+	listAction.AllNamespaces = true
+	if ns := cfg.Namespaces(); ns != nil {
 		listAction.AllNamespaces = false
-		allReleases, err = listAction.Run()
 	}
+
+	allReleases, err := listAction.Run()
 	if err != nil {
 		log.Warn("Failed to list Helm releases: %v", err)
 		writeCollectError(filepath.Join(helmDir, "all-rhdh-releases.txt"), "helm list", err)
@@ -300,27 +300,22 @@ func (h *Helm) gatherStandaloneDeployments(ctx context.Context, cfg *Config, hel
 			allSTS = sts.Items
 		}
 	} else {
-		var dErr, sErr error
-		allDeps, dErr = listScoped(ctx, cfg, "deployments", func(ctx context.Context, ns string) ([]appsv1.Deployment, error) {
+		// listScoped warns and skips per-namespace failures itself, so it
+		// never returns an error in the scoped branch.
+		allDeps, _ = listScoped(ctx, cfg, "deployments", func(ctx context.Context, ns string) ([]appsv1.Deployment, error) {
 			deps, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
 			if err != nil {
 				return nil, err
 			}
 			return deps.Items, nil
 		})
-		if dErr != nil {
-			log.Warn("Failed to list Helm-managed deployments: %v", dErr)
-		}
-		allSTS, sErr = listScoped(ctx, cfg, "statefulsets", func(ctx context.Context, ns string) ([]appsv1.StatefulSet, error) {
+		allSTS, _ = listScoped(ctx, cfg, "statefulsets", func(ctx context.Context, ns string) ([]appsv1.StatefulSet, error) {
 			sts, err := client.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
 			if err != nil {
 				return nil, err
 			}
 			return sts.Items, nil
 		})
-		if sErr != nil {
-			log.Warn("Failed to list Helm-managed statefulsets: %v", sErr)
-		}
 	}
 
 	type standaloneInstance struct {

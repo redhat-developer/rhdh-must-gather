@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,9 @@ import (
 
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestIngress_Name(t *testing.T) {
@@ -271,5 +275,28 @@ func TestIngressAddress(t *testing.T) {
 				t.Errorf("ingressAddress() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestIngress_Run_ListError pins the cluster-wide failure path: the error is
+// recorded in the output directory and the collector does not fail the run.
+func TestIngress_Run_ListError(t *testing.T) {
+	dir := t.TempDir()
+	cfg := newTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "ingresses",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("ingresses down")
+		})
+
+	if err := (&Ingress{}).Run(context.Background(), cfg); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "all-ingresses.txt"))
+	if err != nil {
+		t.Fatalf("expected all-ingresses.txt with the collect error: %v", err)
+	}
+	if !strings.Contains(string(data), "list ingresses") {
+		t.Errorf("all-ingresses.txt = %q, want it to record the listing failure", data)
 	}
 }

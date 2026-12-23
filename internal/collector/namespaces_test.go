@@ -2,9 +2,12 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
 
 	"helm.sh/helm/v4/pkg/action"
@@ -14,7 +17,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestResolveNamespaces_Targeted(t *testing.T) {
@@ -149,12 +155,64 @@ func TestResolveNamespaces_Memoized(t *testing.T) {
 	}
 }
 
+// TestResolveNamespaces_RetriesAfterTransientFailure pins the degraded
+// resolution contract: a failed detection step leaves the result incomplete
+// but un-memoized, so the next consumer retries and picks up whatever
+// recovered. Successful listings stay memoized across attempts.
+func TestResolveNamespaces_RetriesAfterTransientFailure(t *testing.T) {
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "backstage-rhdh",
+			Namespace: "rhdh-ns",
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": "Helm",
+				"app.kubernetes.io/name":       "backstage",
+			},
+		},
+	}
+	cfg := newTestConfig(t, t.TempDir(), withTypedObjs(dep))
+	emptyStore := storage.Init(driver.NewMemory())
+	cfg.HelmConfigFactory = func(_ string) (*action.Configuration, error) {
+		return &action.Configuration{Releases: emptyStore, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}, nil
+	}
+
+	var listCalls int32
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "deployments",
+		func(action k8stesting.Action) (bool, runtime.Object, error) {
+			// The first cluster-wide deployments listing fails; the retry
+			// succeeds. The operator listing (app=rhdh-operator selector) also
+			// matches but only arrives after the standalone one.
+			if action.GetNamespace() == "" && atomic.AddInt32(&listCalls, 1) == 1 {
+				return true, nil, errors.New("transient api error")
+			}
+			return false, nil, nil
+		})
+
+	first := cfg.ResolveNamespaces(context.Background())
+	if slices.Contains(first, "rhdh-ns") {
+		t.Fatalf("first resolution = %v, want it to miss rhdh-ns while the listing is failing", first)
+	}
+
+	// The next consumer retries and recovers the namespace.
+	second := cfg.ResolveNamespaces(context.Background())
+	if !slices.Contains(second, "rhdh-ns") {
+		t.Fatalf("second resolution = %v, want rhdh-ns after the transient failure cleared", second)
+	}
+
+	// The complete resolution is now memoized.
+	third := cfg.ResolveNamespaces(context.Background())
+	if !slices.Equal(third, second) {
+		t.Errorf("third resolution = %v, want the memoized %v", third, second)
+	}
+}
+
 func TestDetectHelmNamespaces_NoConfig(t *testing.T) {
 	cfg := newTestConfig(t, t.TempDir())
+	cfg.Client.Config = nil // no Helm configuration available
 	nsSet := make(map[string]struct{})
-
-	// With a fake rest.Config, newHelmActionConfig fails gracefully
-	detectHelmNamespaces(context.Background(), cfg, nsSet)
+	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectHelmNamespaces: %v", err)
+	}
 
 	if len(nsSet) != 0 {
 		t.Errorf("expected empty nsSet, got %v", nsSet)
@@ -174,7 +232,9 @@ func TestDetectHelmNamespaces_WithRHDHRelease(t *testing.T) {
 	}
 
 	nsSet := make(map[string]struct{})
-	detectHelmNamespaces(context.Background(), cfg, nsSet)
+	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectHelmNamespaces: %v", err)
+	}
 
 	if _, ok := nsSet["rhdh-ns"]; !ok {
 		t.Error("expected rhdh-ns to be detected from RHDH Helm release")
@@ -194,7 +254,9 @@ func TestDetectHelmNamespaces_NonRHDHRelease(t *testing.T) {
 	}
 
 	nsSet := make(map[string]struct{})
-	detectHelmNamespaces(context.Background(), cfg, nsSet)
+	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectHelmNamespaces: %v", err)
+	}
 
 	if len(nsSet) != 0 {
 		t.Errorf("expected empty nsSet for non-RHDH release, got %v", nsSet)
@@ -225,7 +287,9 @@ func TestDetectStandaloneNamespaces(t *testing.T) {
 
 	cfg := newTestConfig(t, t.TempDir(), withTypedObjs(dep, unrelatedDep))
 	nsSet := make(map[string]struct{})
-	detectStandaloneNamespaces(context.Background(), cfg, nsSet)
+	if err := detectStandaloneNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectStandaloneNamespaces: %v", err)
+	}
 
 	if _, ok := nsSet["rhdh-ns"]; !ok {
 		t.Error("expected rhdh-ns to be detected")
@@ -238,7 +302,9 @@ func TestDetectStandaloneNamespaces(t *testing.T) {
 func TestDetectOperatorNamespaces_NoDeps(t *testing.T) {
 	cfg := newTestConfig(t, t.TempDir())
 	nsSet := make(map[string]struct{})
-	detectOperatorNamespaces(context.Background(), cfg, nsSet)
+	if err := detectOperatorNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectOperatorNamespaces: %v", err)
+	}
 
 	if len(nsSet) != 0 {
 		t.Errorf("expected no namespaces, got %v", nsSet)
@@ -256,7 +322,9 @@ func TestDetectOperatorNamespaces(t *testing.T) {
 
 	cfg := newTestConfig(t, t.TempDir(), withTypedObjs(dep))
 	nsSet := make(map[string]struct{})
-	detectOperatorNamespaces(context.Background(), cfg, nsSet)
+	if err := detectOperatorNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectOperatorNamespaces: %v", err)
+	}
 
 	if _, ok := nsSet["rhdh-operator"]; !ok {
 		t.Error("expected rhdh-operator namespace to be detected")
@@ -266,7 +334,9 @@ func TestDetectOperatorNamespaces(t *testing.T) {
 func TestDetectCRNamespaces_NoAPI(t *testing.T) {
 	cfg := newTestConfig(t, t.TempDir(), withAPIGroups("apps/v1"))
 	nsSet := make(map[string]struct{})
-	detectCRNamespaces(context.Background(), cfg, nsSet)
+	if err := detectCRNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectCRNamespaces: %v", err)
+	}
 
 	if len(nsSet) != 0 {
 		t.Errorf("expected no namespaces when API not available, got %v", nsSet)
@@ -277,7 +347,9 @@ func TestDetectCRNamespaces_NilDynamic(t *testing.T) {
 	cfg := newTestConfig(t, t.TempDir())
 	cfg.Client.Dynamic = nil
 	nsSet := make(map[string]struct{})
-	detectCRNamespaces(context.Background(), cfg, nsSet)
+	if err := detectCRNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectCRNamespaces: %v", err)
+	}
 
 	if len(nsSet) != 0 {
 		t.Errorf("expected no namespaces when dynamic client is nil, got %v", nsSet)
@@ -307,7 +379,9 @@ func TestDetectCRNamespaces(t *testing.T) {
 		),
 	)
 	nsSet := make(map[string]struct{})
-	detectCRNamespaces(context.Background(), cfg, nsSet)
+	if err := detectCRNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Fatalf("detectCRNamespaces: %v", err)
+	}
 
 	if _, ok := nsSet["backstage-ns"]; !ok {
 		t.Error("expected backstage-ns to be detected from CR")
@@ -340,5 +414,39 @@ func TestAddOrchestratorNamespaces_NoFile(t *testing.T) {
 
 	if len(nsSet) != 0 {
 		t.Errorf("expected empty set when file doesn't exist, got %v", nsSet)
+	}
+}
+
+// TestDetectHelmNamespaces_FactoryErrorIsNotDegraded pins the availability
+// semantics: a Helm configuration that cannot be initialized is a normal
+// cluster state, so detection reports no failure and adds nothing.
+func TestDetectHelmNamespaces_FactoryErrorIsNotDegraded(t *testing.T) {
+	cfg := newTestConfig(t, t.TempDir())
+	cfg.HelmConfigFactory = func(string) (*action.Configuration, error) {
+		return nil, errors.New("helm not available")
+	}
+
+	nsSet := make(map[string]struct{})
+	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err != nil {
+		t.Errorf("err = %v, want nil (unavailable is not degraded)", err)
+	}
+	if len(nsSet) != 0 {
+		t.Errorf("nsSet = %v, want empty", nsSet)
+	}
+}
+
+// TestDetectOperatorNamespaces_ListErrorIsDegraded pins the failure
+// semantics: a failed operator listing is an error, so the resolution that
+// consumes it is incomplete and retried rather than memoized.
+func TestDetectOperatorNamespaces_ListErrorIsDegraded(t *testing.T) {
+	cfg := newTestConfig(t, t.TempDir())
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "deployments",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("transient api error")
+		})
+
+	nsSet := make(map[string]struct{})
+	if err := detectOperatorNamespaces(context.Background(), cfg, nsSet); err == nil {
+		t.Error("expected the listing error to surface for retry")
 	}
 }

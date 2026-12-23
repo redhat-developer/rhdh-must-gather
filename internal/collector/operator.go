@@ -168,16 +168,15 @@ func (o *Operator) gatherOperatorNamespaces(ctx context.Context, cfg *Config, ou
 			allDeps = append(allDeps, toSummary(dep))
 		}
 	} else {
-		deps, err := listScoped(ctx, cfg, "deployments", func(ctx context.Context, ns string) ([]appsv1.Deployment, error) {
+		// listScoped warns and skips per-namespace failures itself, so it
+		// never returns an error in the scoped branch.
+		deps, _ := listScoped(ctx, cfg, "deployments", func(ctx context.Context, ns string) ([]appsv1.Deployment, error) {
 			list, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: operatorDeploymentLabel})
 			if err != nil {
 				return nil, err
 			}
 			return list.Items, nil
 		})
-		if err != nil {
-			log.Warn("Failed to list RHDH operator deployments: %v", err)
-		}
 		for _, dep := range deps {
 			allDeps = append(allDeps, toSummary(dep))
 		}

@@ -52,7 +52,9 @@ func (r *Route) Run(ctx context.Context, cfg *Config) error {
 			getString(item, "spec", "host"),
 		}
 	}
-	return writeSimpleTable(outPath, []int{30, 40}, []string{"NAMESPACE", "NAME", "HOST"}, rows, "No resources found\n")
+	// A width for every column keeps the original byte format, which padded
+	// HOST to 50 characters.
+	return writeSimpleTable(outPath, []int{30, 40, 50}, []string{"NAMESPACE", "NAME", "HOST"}, rows, "No resources found\n")
 }
 
 func getString(obj unstructured.Unstructured, fields ...string) string {

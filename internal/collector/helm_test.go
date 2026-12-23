@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	yamlv3 "go.yaml.in/yaml/v3"
 	"helm.sh/helm/v4/pkg/action"
@@ -1908,4 +1911,47 @@ func TestCollectReleaseData_HooksSecretFiltering(t *testing.T) {
 	if strings.Contains(string(data), "Secret") {
 		t.Error("expected secrets filtered from hooks")
 	}
+}
+
+// TestGatherStandaloneDeployments_ListFailures pins the degraded listing
+// contract of the standalone phase in both scoping modes: listing failures
+// are logged, and collection continues with whatever was found.
+func TestGatherStandaloneDeployments_ListFailures(t *testing.T) {
+	failLists := func(cfg *Config) {
+		cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "deployments",
+			func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("deployments down")
+			})
+		cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "statefulsets",
+			func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("statefulsets down")
+			})
+	}
+
+	t.Run("cluster-wide", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := newTestConfig(t, dir)
+		failLists(cfg)
+
+		h := &Helm{}
+		helmDir := filepath.Join(dir, "helm")
+		_ = os.MkdirAll(helmDir, 0o755)
+		if count := h.gatherStandaloneDeployments(context.Background(), cfg, helmDir, map[string]bool{}, map[string]bool{}); count != 0 {
+			t.Errorf("count = %d, want 0 when listings fail", count)
+		}
+	})
+
+	t.Run("target namespaces", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := newTestConfig(t, dir)
+		cfg.TargetNamespaces = []string{"rhdh-ns"}
+		failLists(cfg)
+
+		h := &Helm{}
+		helmDir := filepath.Join(dir, "helm")
+		_ = os.MkdirAll(helmDir, 0o755)
+		if count := h.gatherStandaloneDeployments(context.Background(), cfg, helmDir, map[string]bool{}, map[string]bool{}); count != 0 {
+			t.Errorf("count = %d, want 0 when listings fail", count)
+		}
+	})
 }
