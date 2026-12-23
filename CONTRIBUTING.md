@@ -80,7 +80,10 @@ sudo apt-get install python3 python3-pip python3-dnf podman skopeo rpm
 4. Respect `Config.TargetNamespaces` for namespace filtering; if the collector
    needs the run's RHDH namespace list, call `Config.ResolveNamespaces(ctx)` —
    it is memoized per run, so it is cheap to call and every collector sees the
-   same list
+   same list. Resolution merges the orchestrator collector's
+   `detected-namespaces.txt` artifact, so such a collector must declare
+   `RunAfter: ["orchestrator"]` in its registry entry and be listed in
+   `TestInRunOrder_ResolutionConsumersRunAfterOrchestrator`
 5. Respect `Config.WithSecrets` when collecting secrets
 
 ### Building the Image
