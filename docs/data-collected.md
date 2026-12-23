@@ -143,6 +143,7 @@ RHDH can be deployed using the Orchestrator flavor, which includes additional in
 
 ### Heap Dumps (opt-in, disabled by default)
 - **Memory diagnostics** from running backstage-backend containers using `--with-heap-dumps`
+- **Operator Go pprof** (same `--with-heap-dumps` flag): heap, allocs (`.pb.gz`), and goroutine dump (`.txt`) from the RHDH Operator when `PPROF_BIND_ADDRESS` is set; when unset, collection is skipped with guidance and gather still succeeds
 - **Integrated collection**: Heap dumps are collected automatically **right after pod logs** for each Helm release and Backstage CR
 - **Process metadata**: Memory usage, Node.js version, disk space, and process information collected alongside dumps
 - **Use cases**: Memory leak troubleshooting, performance analysis, and OOM investigations

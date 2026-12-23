@@ -141,6 +141,95 @@ HEAP_DUMP_REMOTE_DIR=/opt/app-root/src/tmp ./gather --with-heap-dumps --heap-dum
 
 **Reference:** [Node.js CLI Documentation](https://nodejs.org/docs/latest-v22.x/api/cli.html#--heapsnapshot-signalsignal)
 
+### Operator Go pprof Profiles (Operator installations)
+
+When `--with-heap-dumps` is set, must-gather also collects Go pprof profiles from the RHDH Operator pod (if present). This is separate from the Node.js V8 heap snapshots above.
+
+| Endpoint | Output file |
+|---|---|
+| `/debug/pprof/heap?gc=1` | `operator-heap.pb.gz` |
+| `/debug/pprof/allocs` | `operator-allocs.pb.gz` |
+| `/debug/pprof/goroutine?debug=2` | `operator-goroutine.txt` |
+
+**Enable pprof on the operator** (requires an operator image with `PPROF_BIND_ADDRESS` support)
+```bash
+# OLM — set env on the Subscription (OLM reverts bare Deployment edits)
+oc -n rhdh-operator edit subscription <subscription-name>
+# under spec.config.env:
+#   - name: PPROF_BIND_ADDRESS
+#     value: "127.0.0.1:6060"
+
+# Non-OLM
+kubectl -n rhdh-operator set env deployment/rhdh-operator PPROF_BIND_ADDRESS=127.0.0.1:6060
+kubectl -n rhdh-operator rollout status deployment/rhdh-operator
+```
+
+Use `127.0.0.1`, not `0.0.0.0`. The operator reads `PPROF_BIND_ADDRESS` only at startup, so wait for a new pod after setting it. To disable, leave the env unset or empty.
+
+**Output** (under `operator/ns=<operator-namespace>/pprof/`):
+
+```
+operator/ns=rhdh-operator/pprof/
+├── deployment.yaml
+└── pod=<pod>/
+    ├── operator-heap.pb.gz
+    ├── operator-allocs.pb.gz
+    ├── operator-goroutine.txt
+    ├── pprof-analysis.txt       # all three collected
+    ├── pprof-not-enabled.txt    # env unset — gather still exits 0
+    └── collection-failed.txt    # configured but unreachable / partial
+```
+
+**Analyze:**
+
+```bash
+# -top lists memory holders largest → smallest (text table)
+go tool pprof -top operator-heap.pb.gz
+# Same listing, but force the in-use space sample (useful on heap profiles)
+go tool pprof -top -sample_index=inuse_space operator-heap.pb.gz
+# Interactive web UI (flame graph / graph views of the same holders)
+go tool pprof -http=:8080 operator-heap.pb.gz
+less operator-goroutine.txt
+```
+
+Other listing modes include `-list <regex>` (source lines for matching functions)
+and `-peek <regex>` (callers/callees). See `go tool pprof -help` for the full set.
+
+**Notes:**
+
+- Timeout: `OPERATOR_PPROF_TIMEOUT` (default `60` seconds) applies per profile request, not as one budget for the whole operator collection. The readiness probe uses the shorter of this value and 10 seconds.
+- Not filtered by `--heap-dump-instances`; skipped entirely by `--without-operator`.
+- `--namespaces` does **not** exclude operator pprof when cluster-scoped Deployment listing works (the operator is discovered cluster-wide).
+- RBAC: Helm chart needs `gather.heapDump.enabled=true` for `pods/portforward`. `oc adm must-gather` usually already allows port-forward.
+
+### End-to-end example
+
+Enable the endpoint on the Subscription. The operator reads `PPROF_BIND_ADDRESS` only at startup.
+
+```bash
+oc -n rhdh-operator edit subscription rhdh
+# under spec.config.env:
+#   - name: PPROF_BIND_ADDRESS
+#     value: "127.0.0.1:6060"
+```
+
+
+Saving the Subscription rolls the operator pod. Wait until the new pod is Running, then confirm the endpoint is on:
+
+```bash
+oc -n rhdh-operator logs deployment/rhdh-operator | grep 'pprof endpoint'
+```
+
+The log line is `pprof endpoint enabled` with address `127.0.0.1:6060`. 
+Then collect and open the profile:
+
+```bash
+oc adm must-gather --image=quay.io/rhdh-community/rhdh-must-gather -- /usr/bin/gather --with-heap-dumps
+cd must-gather.local.*
+gzip -t operator/ns=rhdh-operator/pprof/pod=*/operator-heap.pb.gz
+go tool pprof -top operator/ns=rhdh-operator/pprof/pod=*/operator-heap.pb.gz
+```
+
 ### Heap Dump Files
 
 Heap dumps are saved as `.heapsnapshot` files within each deployment/CR directory, right alongside the logs:
@@ -305,6 +394,7 @@ The following environment variables can be used to configure heap dump collectio
 | `HEAP_DUMP_BUFFER_SIZE` | `16777216` | WebSocket buffer size in bytes (16MB) for inspector method |
 | `HEAP_DUMP_REMOTE_DIR` | `/tmp` | Directory in container where heap dumps are written |
 | `HEAP_DUMP_SIGUSR2_STABLE_SECONDS` | `150` | For SIGUSR2 method: seconds the file size must be stable before considering it complete |
+| `OPERATOR_PPROF_TIMEOUT` | `60` | Per-request timeout (seconds) for operator Go pprof profiles; the readiness probe is capped at 10s |
 
 For very large heaps that take longer than 10 minutes to serialize, you can increase the timeout:
 

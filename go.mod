@@ -2,13 +2,13 @@ module github.com/redhat-developer/rhdh-must-gather
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // Tracks the go directive, so that release branches inherit this pin at branch
 // cut, where it preserves their GODEBUG-gated behaviour if the go directive is
 // later raised for a security fix. Update it together with the go directive, on
 // the main branch only.
-godebug default=go1.26
+godebug default=go1.27
 
 require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
@@ -16,13 +16,13 @@ require (
 	github.com/openshift/oc v0.0.0-alpha.0.0.20260902120315-e0e4c04430bf
 	github.com/spf13/cobra v1.10.2
 	go.yaml.in/yaml/v3 v3.0.6
-	helm.sh/helm/v4 v4.3.2
-	k8s.io/api v0.37.3
-	k8s.io/apimachinery v0.37.3
-	k8s.io/cli-runtime v0.37.3
-	k8s.io/client-go v0.37.3
+	helm.sh/helm/v4 v4.3.3
+	k8s.io/api v0.37.4
+	k8s.io/apimachinery v0.37.4
+	k8s.io/cli-runtime v0.37.4
+	k8s.io/client-go v0.37.4
 	k8s.io/klog/v2 v2.140.0
-	k8s.io/kubectl v0.37.3
+	k8s.io/kubectl v0.37.4
 	sigs.k8s.io/yaml v1.6.0
 )
 
@@ -118,8 +118,8 @@ require (
 	github.com/xlab/treeprint v1.2.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
@@ -132,10 +132,10 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	k8s.io/apiextensions-apiserver v0.37.2 // indirect
 	k8s.io/apiserver v0.37.2 // indirect
-	k8s.io/component-base v0.37.3 // indirect
-	k8s.io/component-helpers v0.37.3 // indirect
+	k8s.io/component-base v0.37.4 // indirect
+	k8s.io/component-helpers v0.37.4 // indirect
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
-	k8s.io/streaming v0.37.3 // indirect
+	k8s.io/streaming v0.37.4 // indirect
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3 // indirect
 	oras.land/oras-go/v2 v2.6.2 // indirect
 	sigs.k8s.io/controller-runtime v0.25.2 // indirect

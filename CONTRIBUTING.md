@@ -2,9 +2,9 @@
 
 ### Reporting issues
 
-To report issues against this repository, please use JIRA: https://issues.redhat.com/browse/RHIDP with Component: **Support**.
+To report issues against this repository, please use JIRA: https://redhat.atlassian.net/browse/RHDHBUGS with Component: **Mustgather**. The team reviews issues there.
 
-To browse the existing issues, you can use this [Query](https://issues.redhat.com/issues/?jql=project%20%3D%20%22Red%20Hat%20Internal%20Developer%20Platform%22%20%20AND%20component%20%3D%20Support%20AND%20resolution%20%3D%20Unresolved%20ORDER%20BY%20status%2C%20priority%2C%20updated%20%20%20%20DESC).
+To browse the existing issues, you can use this [Query](https://redhat.atlassian.net/issues/?jql=project%20%3D%20%22RHDHBUGS%22%20AND%20component%20%3D%20Mustgather%20AND%20resolution%20%3D%20Unresolved%20ORDER%20BY%20status%2C%20priority%2C%20updated%20%20%20%20DESC).
 
 Contributions are welcome!
 
@@ -30,6 +30,20 @@ make deploy-k8s
 make clean
 ```
 
+#### NetworkPolicy enforcement
+
+The E2E tests run on Kind clusters where NetworkPolicies are enforced. KinD's
+default CNI (kindnet) ignores NetworkPolicies, so the cluster is created with
+[`hack/kind-config.yaml`](hack/kind-config.yaml) (default CNI disabled) and Calico
+is installed with [`hack/install-calico.sh`](hack/install-calico.sh). The E2E
+workflows do this automatically; to reproduce it locally:
+
+```bash
+kind create cluster --config hack/kind-config.yaml --wait 0
+./hack/install-calico.sh
+make test-e2e
+```
+
 #### Regenerating the RPM lockfile
 
 When you change `rpms.in.yaml` or the downstream Containerfile (`.rhdh/docker/Containerfile`), regenerate the lockfile:
@@ -50,6 +64,21 @@ On Fedora/RHEL these are typically already installed. On Debian/Ubuntu, install 
 ```bash
 sudo apt-get install python3 python3-pip python3-dnf podman skopeo rpm
 ```
+
+#### Adding a new collector
+
+1. Create a new Go type implementing the collector interface in `internal/collector/`
+2. Add one entry to `registry` in `internal/collector/collector.go`, choosing its `RunMode`:
+   - `Default` — runs unless the user passes `--without-<name>`
+   - `AlwaysOn` — always runs, no flag (e.g. `network-policies`)
+   - `OptIn` — off unless the user passes `--with-<name>` (e.g. `cluster-info`)
+
+   Execution order follows registry order; use `RunAfter` when a collector reads
+   another collector's output from the collection directory. No changes to
+   `internal/cli/` are needed.
+3. Use the Kubernetes client-go SDK for API access (no shell-outs)
+4. Respect `Config.TargetNamespaces` for namespace filtering
+5. Respect `Config.WithSecrets` when collecting secrets
 
 ### Building the Image
 
