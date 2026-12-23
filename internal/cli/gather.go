@@ -111,13 +111,6 @@ func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 	log.Info("Output directory: %s", basePath)
 	log.Info("Log level: %s", logLevel)
 
-	// Remove any stale marker from a previous run in the same output
-	// directory. This prevents a successful re-run from inheriting an
-	// incomplete marker left by an earlier failed run.
-	if rerr := os.Remove(filepath.Join(basePath, gatherIncompleteFile)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-		log.Warn("Failed to remove stale %s: %v", gatherIncompleteFile, rerr)
-	}
-
 	ver := getVersion()
 	versionFile := filepath.Join(basePath, "version")
 	if err = os.WriteFile(versionFile, []byte("rhdh-must-gather\n"+ver+"\n"), 0o644); err != nil {
@@ -190,8 +183,15 @@ func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 			continue
 		}
 		log.Info("running %s", c.Name())
-		if cerr := c.Run(ctx, collectorCfg); cerr != nil {
-			log.Warn("Failed to run %s: %v, continuing with next collector...", c.Name(), cerr)
+		runErr := c.Run(ctx, collectorCfg)
+		// Best-effort sub-collections (writeCollectError and
+		// per-namespace list loops) record failures on the shared config
+		// instead of returning them. Drain the record now so every
+		// failure is attributed to the collector that just ran.
+		recorded := collectorCfg.DrainFailures()
+		if runErr != nil || len(recorded) > 0 {
+			log.Warn("Failed to run %s: %v, continuing with next collector...",
+				c.Name(), errors.Join(append([]error{runErr}, recorded...)...))
 			failures = append(failures, collectorFailure{name: c.Name()})
 		}
 	}
@@ -206,6 +206,13 @@ func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 	// the registry — never raw error text.
 	if len(failures) > 0 || interrupted.Load() {
 		writeGatherIncomplete(basePath, failures, interrupted.Load())
+	} else if rerr := os.Remove(filepath.Join(basePath, gatherIncompleteFile)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		// A fully successful run clears a marker left by an earlier
+		// partial run in the same output directory. Removal happens only
+		// here, after collection completed: a run that fails during
+		// setup returns above and leaves the previous marker in place,
+		// so an existing partial bundle keeps its warning.
+		log.Warn("Failed to remove stale %s: %v", gatherIncompleteFile, rerr)
 	}
 
 	// The process exits 0 even on partial collection because both

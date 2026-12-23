@@ -1,12 +1,36 @@
 package collector
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 )
+
+func TestConfig_RecordAndDrainFailures(t *testing.T) {
+	cfg := &Config{}
+
+	cfg.RecordFailure(nil)
+	if got := cfg.DrainFailures(); len(got) != 0 {
+		t.Errorf("nil failure should be ignored, got %v", got)
+	}
+
+	e1 := errors.New("boom")
+	e2 := errors.New("bang")
+	cfg.RecordFailure(e1)
+	cfg.RecordFailure(e2)
+
+	got := cfg.DrainFailures()
+	if len(got) != 2 || got[0] != e1 || got[1] != e2 {
+		t.Errorf("DrainFailures() = %v, want [%v %v]", got, e1, e2)
+	}
+	// Draining resets the record so the next collector starts clean.
+	if got := cfg.DrainFailures(); len(got) != 0 {
+		t.Errorf("drain should reset the record, got %v", got)
+	}
+}
 
 func TestConfig_IsInterrupted(t *testing.T) {
 	tests := []struct {

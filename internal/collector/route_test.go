@@ -230,4 +230,14 @@ func TestRoute_Run_ListError(t *testing.T) {
 	if !strings.Contains(string(data), "forbidden") {
 		t.Error("expected error message in output")
 	}
+
+	// Run returns nil on this path (partial artifacts are preserved), but
+	// the failure must be recorded so the gather loop marks the run.
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list routes") {
+		t.Errorf("recorded failure = %q, want it to mention 'list routes'", recorded[0].Error())
+	}
 }

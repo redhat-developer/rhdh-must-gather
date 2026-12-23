@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/redhat-developer/rhdh-must-gather/internal/collector"
 	"github.com/redhat-developer/rhdh-must-gather/internal/kube"
@@ -540,6 +542,107 @@ func TestRunGather_StaleMarkerRemoved(t *testing.T) {
 	// The stale marker must be gone after a successful run
 	if _, err := os.Stat(staleMarker); !os.IsNotExist(err) {
 		t.Error("stale marker should be removed on successful re-run")
+	}
+}
+
+func TestRunGather_SetupFailure_PreservesExistingMarker(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	// Marker from a previous partial run in this output directory
+	markerPath := filepath.Join(dir, gatherIncompleteFile)
+	if werr := os.WriteFile(markerPath, []byte("previous run was incomplete\n"), 0o644); werr != nil {
+		t.Fatal(werr)
+	}
+
+	cmd := newRootCmd()
+	_ = cmd.ParseFlags([]string{})
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		// Fail during setup, before any collector runs.
+		clientFactory: func() (*kube.Client, error) {
+			return nil, fmt.Errorf("simulated setup failure")
+		},
+		cleanFunc: noopClean,
+	}
+	err := runGather(cmd, opts)
+	if err == nil {
+		t.Fatal("expected runGather to fail when the Kubernetes client cannot be created")
+	}
+
+	// The previous marker must survive a failed rerun: the rerun never
+	// reached collection, so the bundle is no more complete than before
+	// and must keep its warning.
+	data, rerr := os.ReadFile(markerPath)
+	if rerr != nil {
+		t.Fatalf("previous %s marker was removed by a failed rerun: %v", gatherIncompleteFile, rerr)
+	}
+	if !strings.Contains(string(data), "previous run was incomplete") {
+		t.Errorf("marker content was overwritten, got %q", string(data))
+	}
+}
+
+// routeListFailureClientFactory simulates a cluster where the Route API
+// exists but listing routes is denied — a representative production
+// failure that Route.Run records via writeCollectError while still
+// returning nil.
+func routeListFailureClientFactory() (*kube.Client, error) {
+	client, err := fakeClientFactory()
+	if err != nil {
+		return nil, err
+	}
+	fd := client.Discovery.(*fakediscovery.FakeDiscovery)
+	fd.Resources = append(fd.Resources, &metav1.APIResourceList{GroupVersion: "route.openshift.io/v1"})
+	client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "routes",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("route list denied")
+		})
+	return client, nil
+}
+
+func TestRunGather_RecordedCollectorFailure_WritesMarker(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASE_COLLECTION_PATH", dir)
+
+	// Run the real route collector; its list call fails against the fake
+	// client. Production collectors record such failures on the config
+	// instead of returning them, so the gather loop must drain the
+	// record to mark the run incomplete.
+	origScripts := mandatoryScripts
+	mandatoryScripts = []string{"route"}
+	defer func() { mandatoryScripts = origScripts }()
+
+	cmd := newRootCmd()
+	_ = cmd.ParseFlags([]string{})
+
+	opts := &gatherOptions{
+		heapDumpMethod: "inspector",
+		clientFactory:  routeListFailureClientFactory,
+		cleanFunc:      noopClean,
+	}
+	err := runGather(cmd, opts)
+	if err != nil {
+		t.Fatalf("runGather should return nil on partial collection: %v", err)
+	}
+
+	// The marker must name the collector that recorded the failure.
+	data, rerr := os.ReadFile(filepath.Join(dir, gatherIncompleteFile))
+	if rerr != nil {
+		t.Fatalf("%s marker not created for a recorded production failure: %v", gatherIncompleteFile, rerr)
+	}
+	if !strings.Contains(string(data), "route") {
+		t.Errorf("marker missing route collector, got %q", string(data))
+	}
+
+	// Partial artifacts must still be present: writeCollectError wrote
+	// the failure into the bundle.
+	routesData, rerr := os.ReadFile(filepath.Join(dir, "all-routes.txt"))
+	if rerr != nil {
+		t.Fatalf("all-routes.txt missing: %v", rerr)
+	}
+	if !strings.Contains(string(routesData), "route list denied") {
+		t.Errorf("expected recorded error in all-routes.txt, got %q", string(routesData))
 	}
 }
 

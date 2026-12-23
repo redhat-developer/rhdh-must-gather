@@ -211,7 +211,7 @@ func (o *Operator) collectOperatorPprofForDeployment(ctx context.Context, cfg *C
 		LabelSelector: operatorPodSelector(dep),
 	})
 	if err != nil {
-		writeCollectError(filepath.Join(pprofDir, "list-pods.txt"), "list operator pods", err)
+		cfg.writeCollectError(filepath.Join(pprofDir, "list-pods.txt"), "list operator pods", err)
 		return
 	}
 

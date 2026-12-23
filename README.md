@@ -594,7 +594,13 @@ marker file at the bundle root listing the collectors that did not complete.
 An exit code of zero does not guarantee a complete gather; check for the
 presence of this file to detect partial collection. The marker does not
 cover external termination (such as the `oc adm must-gather` volume guard)
-or write errors that individual collectors do not propagate.
+or write errors that a collector neither returns nor records in the bundle
+(as an error file).
+
+A fully successful re-run into the same output directory removes a marker
+left by an earlier run. A re-run that fails during startup, before any
+collector runs, leaves an existing marker in place, so a partial bundle
+keeps its warning.
 
 ## Contributing and reporting issues
 

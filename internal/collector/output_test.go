@@ -47,7 +47,8 @@ func TestWriteCollectError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sub", "error.txt")
 
-	writeCollectError(path, "list pods", os.ErrPermission)
+	cfg := &Config{}
+	cfg.writeCollectError(path, "list pods", os.ErrPermission)
 
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -59,6 +60,19 @@ func TestWriteCollectError(t *testing.T) {
 	}
 	if !strings.Contains(s, "permission denied") {
 		t.Error("expected error message in output")
+	}
+
+	// The failure must also be recorded so the gather loop can mark the
+	// run incomplete even though the caller did not return the error.
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list pods") {
+		t.Errorf("recorded failure = %q, want it to mention 'list pods'", recorded[0].Error())
+	}
+	if again := cfg.DrainFailures(); len(again) != 0 {
+		t.Errorf("drain should reset the record, got %v", again)
 	}
 }
 

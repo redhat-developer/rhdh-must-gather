@@ -71,7 +71,7 @@ func (n *NetworkPolicies) collectNamespace(ctx context.Context, cfg *Config, out
 
 	list, err := client.NetworkingV1().NetworkPolicies(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		writeCollectError(filepath.Join(nsDir, "networkpolicies.yaml"), "NetworkPolicy list in "+ns, err)
+		cfg.writeCollectError(filepath.Join(nsDir, "networkpolicies.yaml"), "NetworkPolicy list in "+ns, err)
 		dump.listErr = err
 	} else {
 		setGVK(list, "NetworkPolicyList", "networking.k8s.io/v1")
@@ -93,7 +93,7 @@ func (n *NetworkPolicies) collectNamespace(ctx context.Context, cfg *Config, out
 
 	nsObj, err := client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
 	if err != nil {
-		writeCollectError(filepath.Join(nsDir, "namespace.yaml"), "Namespace labels for "+ns, err)
+		cfg.writeCollectError(filepath.Join(nsDir, "namespace.yaml"), "Namespace labels for "+ns, err)
 	} else {
 		setGVK(nsObj, "Namespace", "v1")
 		writeResource(filepath.Join(nsDir, "namespace.yaml"), nsObj)
@@ -101,13 +101,13 @@ func (n *NetworkPolicies) collectNamespace(ctx context.Context, cfg *Config, out
 
 	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		writeCollectError(filepath.Join(nsDir, "pods-show-labels.txt"), "Pod labels in "+ns, err)
+		cfg.writeCollectError(filepath.Join(nsDir, "pods-show-labels.txt"), "Pod labels in "+ns, err)
 	} else {
 		n.writePodLabels(filepath.Join(nsDir, "pods-show-labels.txt"), pods.Items)
 	}
 	svcs, err := client.CoreV1().Services(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		writeCollectError(filepath.Join(nsDir, "services.yaml"), "Services (ports) in "+ns, err)
+		cfg.writeCollectError(filepath.Join(nsDir, "services.yaml"), "Services (ports) in "+ns, err)
 	} else {
 		setGVK(svcs, "ServiceList", "v1")
 		writeResource(filepath.Join(nsDir, "services.yaml"), svcs)
@@ -178,7 +178,7 @@ func (n *NetworkPolicies) collectPeerNamespaces(ctx context.Context, cfg *Config
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			writeCollectError(filepath.Join(peerDir, peer+".yaml"), "Peer namespaces "+peer, err)
+			cfg.writeCollectError(filepath.Join(peerDir, peer+".yaml"), "Peer namespaces "+peer, err)
 			continue
 		}
 		setGVK(nsObj, "Namespace", "v1")
@@ -206,7 +206,7 @@ func (n *NetworkPolicies) collectClusterPolicies(ctx context.Context, cfg *Confi
 			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 				continue
 			}
-			writeCollectError(filepath.Join(dir, resource+".yaml"), "list "+resource, err)
+			cfg.writeCollectError(filepath.Join(dir, resource+".yaml"), "list "+resource, err)
 			continue
 		}
 		writeResource(filepath.Join(dir, resource+".yaml"), list)

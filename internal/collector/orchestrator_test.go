@@ -1360,4 +1360,16 @@ func TestCollectKnativeCRs_Error(t *testing.T) {
 	if !strings.Contains(string(yamlData), "API unavailable") {
 		t.Error("expected error message in yaml file")
 	}
+
+	// Both error artifacts are recorded so the gather loop can mark the
+	// orchestrator collector as incomplete.
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 2 {
+		t.Fatalf("expected 2 recorded failures (list + yaml artifacts), got %d", len(recorded))
+	}
+	for i, r := range recorded {
+		if !strings.Contains(r.Error(), "list knativeservings") {
+			t.Errorf("recorded failure %d = %q, want it to mention 'list knativeservings'", i, r.Error())
+		}
+	}
 }

@@ -260,9 +260,14 @@ func listResourceNames(ctx context.Context, cfg *Config, gk schema.GroupKind, na
 	}
 }
 
-func writeCollectError(path, description string, err error) {
+// writeCollectError writes a collection error to the bundle so partial
+// artifacts are preserved, and records the failure on the config so the
+// gather loop can attribute it to the running collector and mark the
+// bundle incomplete.
+func (c *Config) writeCollectError(path, description string, err error) {
 	content := fmt.Sprintf("Command failed or timed out: %s\n\n=== Error Details ===\n%s\n", description, err)
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	_ = os.WriteFile(path, []byte(content), 0o644)
 	log.Warn("\tFailed: %s — %v", description, err)
+	c.RecordFailure(fmt.Errorf("%s: %w", description, err))
 }

@@ -108,7 +108,7 @@ func (o *Operator) gatherOLM(ctx context.Context, cfg *Config, outDir string) {
 	for _, r := range resources {
 		items, err := listDynamic(ctx, cfg, r.gvr)
 		if err != nil {
-			writeCollectError(filepath.Join(olmDir, r.path), "list "+r.desc, err)
+			cfg.writeCollectError(filepath.Join(olmDir, r.path), "list "+r.desc, err)
 			continue
 		}
 		if r.filter {
@@ -125,7 +125,7 @@ func (o *Operator) gatherCRDs(ctx context.Context, cfg *Config, outDir string) {
 
 	allCRDs, err := cfg.Client.Dynamic.Resource(crdGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		writeCollectError(filepath.Join(crdsDir, "all-crds.txt"), "list CRDs", err)
+		cfg.writeCollectError(filepath.Join(crdsDir, "all-crds.txt"), "list CRDs", err)
 	} else {
 		var sb strings.Builder
 		for _, crd := range allCRDs.Items {
@@ -259,7 +259,7 @@ func (o *Operator) gatherOperatorConfig(ctx context.Context, cfg *Config, ns, ns
 
 	cmList, err := client.CoreV1().ConfigMaps(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		writeCollectError(filepath.Join(configsDir, "all-configmaps.txt"), "list configmaps", err)
+		cfg.writeCollectError(filepath.Join(configsDir, "all-configmaps.txt"), "list configmaps", err)
 	} else {
 		var sb strings.Builder
 		for _, cm := range cmList.Items {
@@ -302,7 +302,7 @@ func (o *Operator) gatherOperatorDeployments(ctx context.Context, cfg *Config, n
 
 	opDeps, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
-		writeCollectError(filepath.Join(depsDir, "app=rhdh-operator.yaml"), "list operator deployments", err)
+		cfg.writeCollectError(filepath.Join(depsDir, "app=rhdh-operator.yaml"), "list operator deployments", err)
 		return
 	}
 	if len(opDeps.Items) > 0 {
@@ -323,7 +323,7 @@ func (o *Operator) gatherOperatorLogs(ctx context.Context, cfg *Config, ns, nsDi
 	client := cfg.Client.Clientset
 	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "app=rhdh-operator"})
 	if err != nil {
-		writeCollectError(filepath.Join(nsDir, "logs.txt"), "list operator pods for logs", err)
+		cfg.writeCollectError(filepath.Join(nsDir, "logs.txt"), "list operator pods for logs", err)
 		return
 	}
 	if len(pods.Items) == 0 {
@@ -353,7 +353,7 @@ func (o *Operator) gatherBackstageCRs(ctx context.Context, cfg *Config, outDir s
 
 	items, err := listDynamic(ctx, cfg, backstageGVR)
 	if err != nil {
-		writeCollectError(filepath.Join(crsDir, "all-backstage-crs.txt"), "list Backstage CRs", err)
+		cfg.writeCollectError(filepath.Join(crsDir, "all-backstage-crs.txt"), "list Backstage CRs", err)
 		return
 	}
 

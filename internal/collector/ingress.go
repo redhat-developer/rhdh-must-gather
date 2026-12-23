@@ -32,7 +32,7 @@ func (i *Ingress) Run(ctx context.Context, cfg *Config) error {
 	if namespaces == nil {
 		list, err := cfg.Client.Clientset.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
 		if err != nil {
-			writeCollectError(outPath, "list ingresses", err)
+			cfg.writeCollectError(outPath, "list ingresses", err)
 			return nil
 		}
 		ingresses = list.Items
@@ -41,6 +41,7 @@ func (i *Ingress) Run(ctx context.Context, cfg *Config) error {
 			list, err := cfg.Client.Clientset.NetworkingV1().Ingresses(ns).List(ctx, metav1.ListOptions{})
 			if err != nil {
 				log.Warn("Failed to list ingresses in namespace %s: %v", ns, err)
+				cfg.RecordFailure(fmt.Errorf("list ingresses in namespace %s: %w", ns, err))
 				continue
 			}
 			ingresses = append(ingresses, list.Items...)

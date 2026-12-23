@@ -173,7 +173,7 @@ func (o *Orchestrator) collectServerlessNamespace(ctx context.Context, cfg *Conf
 			writeDynamicTable(filepath.Join(nsDir, "csv-list.txt"), csvs.Items, csvColumns)
 			writeResource(filepath.Join(nsDir, "csv-all.yaml"), csvs)
 		} else {
-			writeCollectError(filepath.Join(nsDir, "csv-list.txt"), "list CSVs in "+ns, err)
+			cfg.writeCollectError(filepath.Join(nsDir, "csv-list.txt"), "list CSVs in "+ns, err)
 		}
 
 		subs, err := cfg.Client.Dynamic.Resource(subscriptionGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
@@ -181,7 +181,7 @@ func (o *Orchestrator) collectServerlessNamespace(ctx context.Context, cfg *Conf
 			writeDynamicTable(filepath.Join(nsDir, "subscriptions.txt"), subs.Items, subscriptionColumns)
 			writeResource(filepath.Join(nsDir, "subscriptions.yaml"), subs)
 		} else {
-			writeCollectError(filepath.Join(nsDir, "subscriptions.txt"), "list Subscriptions in "+ns, err)
+			cfg.writeCollectError(filepath.Join(nsDir, "subscriptions.txt"), "list Subscriptions in "+ns, err)
 		}
 	}
 
@@ -271,7 +271,7 @@ func (o *Orchestrator) gatherSonataFlowPlatforms(ctx context.Context, cfg *Confi
 
 	items, err := listDynamic(ctx, cfg, sonataFlowPlatformGVR)
 	if err != nil {
-		writeCollectError(filepath.Join(sfpDir, "all-sonataflow-platforms.txt"),
+		cfg.writeCollectError(filepath.Join(sfpDir, "all-sonataflow-platforms.txt"),
 			"list SonataFlowPlatform CRs", err)
 	} else {
 		writeDynamicTable(filepath.Join(sfpDir, "all-sonataflow-platforms.txt"), items,
@@ -370,7 +370,7 @@ func (o *Orchestrator) gatherSonataFlowWorkflows(ctx context.Context, cfg *Confi
 
 	items, err := listDynamic(ctx, cfg, sonataFlowGVR)
 	if err != nil {
-		writeCollectError(filepath.Join(sfwDir, "all-sonataflow-workflows.txt"),
+		cfg.writeCollectError(filepath.Join(sfwDir, "all-sonataflow-workflows.txt"),
 			"list SonataFlow workflows", err)
 	} else {
 		writeDynamicTable(filepath.Join(sfwDir, "all-sonataflow-workflows.txt"), items,
@@ -510,8 +510,8 @@ func (o *Orchestrator) gatherKnativeResources(ctx context.Context, cfg *Config, 
 func (o *Orchestrator) collectKnativeCRs(ctx context.Context, cfg *Config, gvr schema.GroupVersionResource, listPath, yamlPath string, columns []tableColumn) []unstructured.Unstructured {
 	items, err := listDynamic(ctx, cfg, gvr)
 	if err != nil {
-		writeCollectError(listPath, "list "+gvr.Resource, err)
-		writeCollectError(yamlPath, "list "+gvr.Resource, err)
+		cfg.writeCollectError(listPath, "list "+gvr.Resource, err)
+		cfg.writeCollectError(yamlPath, "list "+gvr.Resource, err)
 		return nil
 	}
 	writeDynamicTable(listPath, items, columns)
