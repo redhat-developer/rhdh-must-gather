@@ -196,7 +196,7 @@ func TestRegistrationModes(t *testing.T) {
 	}
 	for _, name := range []string{"platform", "helm", "operator", "orchestrator", "route", "ingress", "namespace-inspect"} {
 		if modes[name] != Default {
-			t.Errorf("%s should be Default, got %d", name, modes[name])
+			t.Errorf("%s should be Default, got %v", name, modes[name])
 		}
 	}
 }
@@ -226,7 +226,7 @@ func TestRegistryIntegrity(t *testing.T) {
 			t.Errorf("collector %q: Collector.Name() = %q", r.Name, r.Collector.Name())
 		}
 		if r.RunMode < Default || r.RunMode > OptIn {
-			t.Errorf("collector %q has invalid RunMode %d", r.Name, r.RunMode)
+			t.Errorf("collector %q has invalid RunMode %s", r.Name, r.RunMode)
 		}
 		if len(r.FlagAliases) > 0 && r.RunMode != OptIn {
 			t.Errorf("collector %q declares flag aliases but is not OptIn", r.Name)

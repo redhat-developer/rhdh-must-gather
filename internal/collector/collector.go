@@ -97,6 +97,20 @@ const (
 	OptIn                   // Off by default; user enables with --with-<name>
 )
 
+// String names the run mode for test failure messages and debugging output.
+func (m RunMode) String() string {
+	switch m {
+	case Default:
+		return "Default"
+	case AlwaysOn:
+		return "AlwaysOn"
+	case OptIn:
+		return "OptIn"
+	default:
+		return fmt.Sprintf("RunMode(%d)", int(m))
+	}
+}
+
 // Registration ties a Collector to the metadata that drives flag generation and
 // execution order, so that adding a collector is a single entry change.
 type Registration struct {
@@ -127,6 +141,9 @@ var registry = []Registration{
 	{Name: "cluster-info", Collector: &ClusterInfo{}, RunMode: OptIn, FlagDesc: "Collect cluster-wide diagnostic information", FlagAliases: []string{"cluster-info"}},
 }
 
+// byName mirrors registry for O(1) lookups in Get. It is built once at
+// package init from registry, which is immutable after startup: tests in this
+// package must not assign to registry, or byName silently goes stale.
 var byName = func() map[string]Collector {
 	m := make(map[string]Collector, len(registry))
 	for _, r := range registry {
@@ -191,7 +208,8 @@ func inRunOrder(regs []Registration) ([]Registration, error) {
 	ordered := make([]Registration, 0, len(regs))
 	for len(ready) > 0 {
 		// Take the lowest declared position so independent collectors stay in
-		// registry order.
+		// registry order. The linear scan makes the loop O(n²) overall — fine
+		// for a registry of this size; only reach for a heap if that changes.
 		next := 0
 		for k := 1; k < len(ready); k++ {
 			if ready[k] < ready[next] {

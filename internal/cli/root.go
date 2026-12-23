@@ -124,13 +124,19 @@ func collectorEnabled(cmd *cobra.Command, r collector.Registration) bool {
 		excluded, _ := cmd.Flags().GetBool("without-" + r.Name)
 		return !excluded
 	case collector.OptIn:
-		included, _ := cmd.Flags().GetBool("with-" + r.Name)
+		// An explicitly passed replacement flag is authoritative, so
+		// --with-<name>=false wins over a deprecated alias; the alias only
+		// fills in when the replacement was not used at all.
+		if f := cmd.Flags().Lookup("with-" + r.Name); f != nil && f.Changed {
+			included, _ := cmd.Flags().GetBool("with-" + r.Name)
+			return included
+		}
 		for _, alias := range r.FlagAliases {
 			if v, _ := cmd.Flags().GetBool(alias); v {
-				included = true
+				return true
 			}
 		}
-		return included
+		return false
 	}
 	return false
 }

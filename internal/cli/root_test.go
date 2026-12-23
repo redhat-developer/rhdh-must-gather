@@ -68,6 +68,39 @@ func TestBuildScriptList_DeprecatedClusterInfoAlias(t *testing.T) {
 	}
 }
 
+// TestBuildScriptList_AliasPrecedence pins how a deprecated alias interacts
+// with an explicitly passed replacement flag: the replacement is authoritative
+// once the user sets it, so --with-cluster-info=false disables the collector
+// even when the deprecated alias is passed alongside.
+func TestBuildScriptList_AliasPrecedence(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		enabled bool
+	}{
+		{name: "alias alone still enables", args: []string{"--cluster-info"}, enabled: true},
+		{name: "alias plus explicit replacement", args: []string{"--cluster-info", "--with-cluster-info"}, enabled: true},
+		{name: "explicit replacement false wins over alias", args: []string{"--cluster-info", "--with-cluster-info=false"}, enabled: false},
+		{name: "replacement alone", args: []string{"--with-cluster-info"}, enabled: true},
+		{name: "replacement false alone", args: []string{"--with-cluster-info=false"}, enabled: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newRootCmd()
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatalf("ParseFlags: %v", err)
+			}
+
+			scripts := buildScriptList(cmd)
+
+			if got := slices.Contains(scripts, "cluster-info"); got != tc.enabled {
+				t.Errorf("cluster-info enabled = %v, want %v (args: %v)", got, tc.enabled, tc.args)
+			}
+		})
+	}
+}
+
 func TestBuildScriptList_WithExclusions(t *testing.T) {
 	cmd := newRootCmd()
 	if err := cmd.ParseFlags([]string{"--without-helm", "--without-operator"}); err != nil {
@@ -102,8 +135,17 @@ func TestBuildScriptList_ExcludeAll(t *testing.T) {
 
 	scripts := buildScriptList(cmd)
 
-	if len(scripts) != 1 || scripts[0] != "network-policies" {
-		t.Errorf("got %v, want [network-policies]", scripts)
+	// Excluding every Default collector leaves exactly the AlwaysOn ones
+	// (network-policies today). Derived from the registry so adding a second
+	// AlwaysOn collector updates this test instead of breaking it.
+	want := make([]string, 0, 1)
+	for _, r := range collector.All() {
+		if r.RunMode == collector.AlwaysOn {
+			want = append(want, r.Name)
+		}
+	}
+	if !slices.Equal(scripts, want) {
+		t.Errorf("got %v, want %v", scripts, want)
 	}
 }
 
