@@ -29,6 +29,15 @@ func (c *Config) ResolveNamespaces(ctx context.Context) []string {
 	return c.nsCache
 }
 
+// writeNoNamespaces records the degraded "nothing detected" case in the
+// given collector's output directory.
+func writeNoNamespaces(outDir string) {
+	log.Warn("No RHDH deployments or orchestrator components found in cluster")
+	_ = os.MkdirAll(outDir, 0o755)
+	_ = os.WriteFile(filepath.Join(outDir, "no-namespaces.txt"),
+		[]byte("No namespaces detected\n"), 0o644)
+}
+
 func (c *Config) resolveNamespaces(ctx context.Context) []string {
 	targetNS := c.Namespaces()
 	if len(targetNS) > 0 {

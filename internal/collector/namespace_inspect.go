@@ -31,9 +31,7 @@ func (n *NamespaceInspect) Run(ctx context.Context, cfg *Config) error {
 
 	namespaces := cfg.ResolveNamespaces(ctx)
 	if len(namespaces) == 0 {
-		log.Warn("No RHDH deployments or orchestrator components found in cluster")
-		_ = os.WriteFile(filepath.Join(outDir, "no-namespaces.txt"),
-			[]byte("No namespaces detected\n"), 0o644)
+		writeNoNamespaces(outDir)
 		return nil
 	}
 

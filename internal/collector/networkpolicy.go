@@ -40,21 +40,21 @@ func (n *NetworkPolicies) Run(ctx context.Context, cfg *Config) error {
 	}
 
 	n.collectClusterPolicies(ctx, cfg, outDir)
+	n.collectPeerNamespaces(ctx, cfg, outDir)
 
 	namespaces := cfg.ResolveNamespaces(ctx)
+	policiesByNS := map[string]nsDump{}
 	if len(namespaces) == 0 {
-		log.Warn("No RHDH deployments or orchestrator components found in cluster")
-		_ = os.WriteFile(filepath.Join(outDir, "no-namespaces.txt"), []byte("No namespaces detected\n"), 0o644)
+		writeNoNamespaces(outDir)
+		n.writeSummary(outDir, namespaces, policiesByNS)
 		return nil
 	}
 	log.Info("Found %d namespace(s) for NetworkPolicy collection: %s", len(namespaces), strings.Join(namespaces, " "))
 	_ = os.WriteFile(filepath.Join(outDir, "detected-namespaces.txt"), []byte(strings.Join(namespaces, "\n")+"\n"), 0o644)
-	policiesByNS := map[string]nsDump{}
 	for _, ns := range namespaces {
 		policiesByNS[ns] = n.collectNamespace(ctx, cfg, outDir, ns)
 	}
 
-	n.collectPeerNamespaces(ctx, cfg, outDir)
 	n.writeSummary(outDir, namespaces, policiesByNS)
 
 	log.Success("NetworkPolicy collection completed for %d namespace(s).", len(namespaces))
