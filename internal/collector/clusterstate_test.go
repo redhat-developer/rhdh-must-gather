@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"helm.sh/helm/v4/pkg/action"
@@ -395,6 +396,15 @@ func TestTargetedRunNeverListsClusterWide(t *testing.T) {
 	)
 	cfg.TargetNamespaces = []string{"rhdh-ns"}
 
+	// A working Helm store with a release in the target namespace, so the
+	// test exercises the native release path instead of silently failing
+	// inside Helm and skipping it.
+	store := storage.Init(driver.NewMemory())
+	_ = store.Create(makeTestRelease("rhdh", "rhdh-ns", 1, "backstage", "1.5.0", "1.4.0", ""))
+	cfg.HelmConfigFactory = func(string) (*action.Configuration, error) {
+		return &action.Configuration{Releases: store, KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}, nil
+	}
+
 	// Simulate a namespace-scoped service account: any cluster-wide list is
 	// forbidden. Resources the shared listings would use are tracked so the
 	// test fails if the targeted path ever tries to escape its namespace.
@@ -442,6 +452,23 @@ func TestTargetedRunNeverListsClusterWide(t *testing.T) {
 		if err := run(); err != nil {
 			t.Errorf("%s collector failed under a namespace-scoped account: %v", name, err)
 		}
+	}
+
+	// The native release path was exercised: the release in the target
+	// namespace made it into the releases table.
+	releasesTable := mustRead(t, filepath.Join(dir, "helm", "all-rhdh-releases.txt"))
+	if !strings.Contains(releasesTable, "rhdh") {
+		t.Errorf("native release path was not exercised: all-rhdh-releases.txt = %q", releasesTable)
+	}
+
+	// No cluster-wide release listing happened. gatherNativeReleases follows
+	// its cluster-wide listing with warmHelmReleaseRefs (helm v4's
+	// AllNamespaces flag is inert, so the warm is the observable fingerprint
+	// of the cluster-wide branch), so a cold memo proves the targeted run
+	// never took it.
+	if cfg.cluster.helmReleaseRefs.done {
+		t.Error("targeted run warmed the cluster-wide Helm release refs memo: " +
+			"a cluster-wide release listing happened, which a namespace-scoped account would lose")
 	}
 
 	if len(clusterWide) > 0 {
