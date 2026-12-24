@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,37 @@ func TestIngress_Run_NoIngresses(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "No resources found") {
 		t.Error("expected 'No resources found' for empty ingress list")
+	}
+}
+
+func TestIngress_Run_NamespaceListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir)
+	cfg.TargetNamespaces = []string{"ns1"}
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "ingresses",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("ingress list denied")
+		})
+
+	i := &Ingress{}
+	// A per-namespace list failure must not abort the collector: partial
+	// artifacts are still written and the failure is recorded for the
+	// gather loop instead of being returned.
+	if err := i.Run(context.Background(), cfg); err != nil {
+		t.Fatalf("Run should not fail hard on a namespace list error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "all-ingresses.txt")); err != nil {
+		t.Error("expected partial output despite list failure")
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list ingresses in namespace ns1") {
+		t.Errorf("recorded failure = %q, want it to mention the namespace", recorded[0].Error())
 	}
 }
 
@@ -279,7 +311,8 @@ func TestIngressAddress(t *testing.T) {
 }
 
 // TestIngress_Run_ListError pins the cluster-wide failure path: the error is
-// recorded in the output directory and the collector does not fail the run.
+// recorded in the output directory, recorded on the config for the gather
+// loop, and the collector does not fail the run.
 func TestIngress_Run_ListError(t *testing.T) {
 	dir := t.TempDir()
 	cfg := newTestConfig(t, dir)
@@ -298,5 +331,13 @@ func TestIngress_Run_ListError(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "list ingresses") {
 		t.Errorf("all-ingresses.txt = %q, want it to record the listing failure", data)
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list ingresses") {
+		t.Errorf("recorded failure = %q, want it to mention 'list ingresses'", recorded[0].Error())
 	}
 }

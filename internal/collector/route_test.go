@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	fakedynamic "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -235,5 +236,80 @@ func TestRoute_Run_ListError(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "forbidden") {
 		t.Error("expected error message in output")
+	}
+
+	// Run returns nil on this path (partial artifacts are preserved), but
+	// the failure must be recorded so the gather loop marks the run.
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list routes") {
+		t.Errorf("recorded failure = %q, want it to mention 'list routes'", recorded[0].Error())
+	}
+}
+
+func TestRoute_Run_DiscoveryError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir, withAPIGroups("route.openshift.io/v1"))
+	cfg.Client.Discovery.(*fakediscovery.FakeDiscovery).PrependReactor("*", "*",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("discovery unavailable")
+		})
+
+	r := &Route{}
+	// Run returns nil (the error is written to the bundle and recorded),
+	// so the gather loop can still mark the run incomplete.
+	if err := r.Run(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "check route API group") {
+		t.Errorf("recorded failure = %q, want it to mention 'check route API group'", recorded[0].Error())
+	}
+}
+
+func TestRoute_Run_NamespaceListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("route.openshift.io/v1"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{routeGVR: "RouteList"},
+		),
+	)
+	cfg.TargetNamespaces = []string{"rhdh"}
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "routes",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	r := &Route{}
+	if err := r.Run(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// listDynamic records per-namespace failures instead of returning
+	// them, so partial data from other namespaces is preserved.
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list routes in namespace rhdh") {
+		t.Errorf("recorded failure = %q, want it to mention the namespace", recorded[0].Error())
+	}
+
+	// The output file is still written with whatever was collected.
+	data, err := os.ReadFile(filepath.Join(dir, "all-routes.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "No resources found") {
+		t.Errorf("expected partial output despite the list failure, got %q", string(data))
 	}
 }

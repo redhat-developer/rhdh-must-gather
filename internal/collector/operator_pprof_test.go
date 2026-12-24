@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func newPprofTestConfig(t *testing.T, basePath string, opts ...testConfigOption) *Config {
@@ -518,5 +522,28 @@ func TestOperatorPprofFailureText(t *testing.T) {
 				t.Errorf("operatorPprofFailureText() missing %q:\n%s", tt.want, got)
 			}
 		})
+	}
+}
+
+func TestCollectOperatorPprofForDeployment_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := newPprofTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "pods",
+		func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, fmt.Errorf("forbidden")
+		})
+
+	o := &Operator{}
+	pprofDir := filepath.Join(dir, "pprof")
+	_ = os.MkdirAll(pprofDir, 0o755)
+	o.collectOperatorPprofForDeployment(context.Background(), cfg,
+		operatorDeployment("rhdh-operator", ":8080"), pprofDir)
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list operator pods") {
+		t.Errorf("recorded failure = %q, want it to mention 'list operator pods'", recorded[0].Error())
 	}
 }

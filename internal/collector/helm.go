@@ -85,7 +85,7 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 	allReleases, err := listAction.Run()
 	if err != nil {
 		log.Warn("Failed to list Helm releases: %v", err)
-		writeCollectError(filepath.Join(helmDir, "all-rhdh-releases.txt"), "helm list", err)
+		cfg.writeCollectError(filepath.Join(helmDir, "all-rhdh-releases.txt"), "helm list", err)
 		return 0
 	}
 	if listAction.AllNamespaces {
@@ -145,7 +145,7 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 func (h *Helm) collectReleaseData(ctx context.Context, cfg *Config, ns, name, releaseDir string, processedWorkloads map[string]bool) {
 	nsCfg, err := cfg.helmActionConfig(ns)
 	if err != nil {
-		writeCollectError(filepath.Join(releaseDir, "error.txt"), "init helm config for "+ns, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "error.txt"), "init helm config for "+ns, err)
 		return
 	}
 
@@ -153,7 +153,7 @@ func (h *Helm) collectReleaseData(ctx context.Context, cfg *Config, ns, name, re
 	getValues := action.NewGetValues(nsCfg)
 	vals, err := getValues.Run(name)
 	if err != nil {
-		writeCollectError(filepath.Join(releaseDir, "values.yaml"), "helm get values "+name, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "values.yaml"), "helm get values "+name, err)
 	} else {
 		writeResource(filepath.Join(releaseDir, "values.yaml"), vals)
 	}
@@ -162,7 +162,7 @@ func (h *Helm) collectReleaseData(ctx context.Context, cfg *Config, ns, name, re
 	getValuesAll.AllValues = true
 	allVals, err := getValuesAll.Run(name)
 	if err != nil {
-		writeCollectError(filepath.Join(releaseDir, "all-values.yaml"), "helm get values --all "+name, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "all-values.yaml"), "helm get values --all "+name, err)
 	} else {
 		writeResource(filepath.Join(releaseDir, "all-values.yaml"), allVals)
 	}
@@ -171,13 +171,13 @@ func (h *Helm) collectReleaseData(ctx context.Context, cfg *Config, ns, name, re
 	getRel := action.NewGet(nsCfg)
 	rel, err := getRel.Run(name)
 	if err != nil {
-		writeCollectError(filepath.Join(releaseDir, "manifest.yaml"), "helm get "+name, err)
-		writeCollectError(filepath.Join(releaseDir, "hooks.yaml"), "helm get "+name, err)
-		writeCollectError(filepath.Join(releaseDir, "notes.txt"), "helm get "+name, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "manifest.yaml"), "helm get "+name, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "hooks.yaml"), "helm get "+name, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "notes.txt"), "helm get "+name, err)
 	} else {
 		relAcc, err := release.NewAccessor(rel)
 		if err != nil {
-			writeCollectError(filepath.Join(releaseDir, "manifest.yaml"), "access release "+name, err)
+			cfg.writeCollectError(filepath.Join(releaseDir, "manifest.yaml"), "access release "+name, err)
 			return
 		}
 
@@ -263,7 +263,7 @@ func (h *Helm) collectReleaseData(ctx context.Context, cfg *Config, ns, name, re
 	histAction := action.NewHistory(nsCfg)
 	histReleases, err := histAction.Run(name)
 	if err != nil {
-		writeCollectError(filepath.Join(releaseDir, "history.txt"), "helm history "+name, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "history.txt"), "helm history "+name, err)
 	} else {
 		h.writeHistoryText(filepath.Join(releaseDir, "history.txt"), histReleases)
 		writeResource(filepath.Join(releaseDir, "history.yaml"), h.historyToMap(histReleases))
@@ -274,7 +274,7 @@ func (h *Helm) collectReleaseData(ctx context.Context, cfg *Config, ns, name, re
 	statusAction.ShowResourcesTable = true
 	statusRel, err := statusAction.Run(name)
 	if err != nil {
-		writeCollectError(filepath.Join(releaseDir, "status.txt"), "helm status "+name, err)
+		cfg.writeCollectError(filepath.Join(releaseDir, "status.txt"), "helm status "+name, err)
 	} else {
 		statusAcc, err := release.NewAccessor(statusRel)
 		if err == nil {

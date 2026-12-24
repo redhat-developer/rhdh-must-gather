@@ -151,7 +151,7 @@ func CollectDBStatefulSet(ctx context.Context, cfg *Config, ns, name, outDir str
 
 	sts, err := client.AppsV1().StatefulSets(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		writeCollectError(filepath.Join(stsDir, "db-statefulset.yaml"), "get DB statefulset", err)
+		cfg.writeCollectError(filepath.Join(stsDir, "db-statefulset.yaml"), "get DB statefulset", err)
 		return nil
 	}
 	writeResource(filepath.Join(stsDir, "db-statefulset.yaml"), sts)

@@ -30,7 +30,7 @@ func (r *Route) Run(ctx context.Context, cfg *Config) error {
 
 	hasRoutes, err := cfg.Client.HasAPIGroup("route.openshift.io")
 	if err != nil {
-		writeCollectError(outPath, "check route API group", err)
+		cfg.writeCollectError(outPath, "check route API group", err)
 		return nil
 	}
 	if !hasRoutes {
@@ -40,7 +40,7 @@ func (r *Route) Run(ctx context.Context, cfg *Config) error {
 
 	items, err := listDynamic(ctx, cfg, routeGVR)
 	if err != nil {
-		writeCollectError(outPath, "list routes", err)
+		cfg.writeCollectError(outPath, "list routes", err)
 		return nil
 	}
 

@@ -1195,6 +1195,110 @@ func fakeHelmConfig(releases ...*releasev1.Release) func(string) (*action.Config
 	}
 }
 
+// listErrorDriver simulates a broken storage backend: every List call
+// fails, so the helm list action errors.
+type listErrorDriver struct {
+	driver.Driver
+}
+
+func (listErrorDriver) List(_ func(release.Releaser) bool) ([]release.Releaser, error) {
+	return nil, fmt.Errorf("simulated driver failure")
+}
+
+func TestGatherNativeReleases_ListError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := newTestConfig(t, dir)
+	cfg.HelmConfigFactory = func(_ string) (*action.Configuration, error) {
+		return &action.Configuration{
+			Releases:   storage.Init(listErrorDriver{driver.NewMemory()}),
+			KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard},
+		}, nil
+	}
+
+	h := &Helm{}
+	helmDir := filepath.Join(dir, "helm")
+	_ = os.MkdirAll(helmDir, 0o755)
+
+	count := h.gatherNativeReleases(context.Background(), cfg, helmDir,
+		make(map[string]bool), make(map[string]bool))
+	if count != 0 {
+		t.Errorf("count = %d, want 0 when listing fails", count)
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "helm list") {
+		t.Errorf("recorded failure = %q, want it to mention 'helm list'", recorded[0].Error())
+	}
+}
+
+func TestCollectReleaseData_MissingRelease_RecordsFailures(t *testing.T) {
+	dir := t.TempDir()
+	// Empty store: every helm action for the named release fails.
+	cfg := newTestConfig(t, dir)
+	cfg.HelmConfigFactory = fakeHelmConfig()
+
+	h := &Helm{}
+	releaseDir := filepath.Join(dir, "releases", "ns=rhdh", "missing")
+	_ = os.MkdirAll(releaseDir, 0o755)
+
+	h.collectReleaseData(context.Background(), cfg, "rhdh", "missing-release", releaseDir,
+		make(map[string]bool))
+
+	// values, all-values, get (manifest, hooks, notes), history and
+	// status all fail; each records a failure for the gather loop.
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 7 {
+		t.Fatalf("expected 7 recorded failures, got %d: %v", len(recorded), recorded)
+	}
+	for i, desc := range []string{
+		"helm get values missing-release",
+		"helm get values --all missing-release",
+		"helm get missing-release",
+		"helm get missing-release",
+		"helm get missing-release",
+		"helm history missing-release",
+		"helm status missing-release",
+	} {
+		if !strings.Contains(recorded[i].Error(), desc) {
+			t.Errorf("recorded failure %d = %q, want it to mention %q", i, recorded[i].Error(), desc)
+		}
+	}
+}
+
+func TestCollectReleaseData_AccessorError_RecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+
+	rel := makeTestRelease("rhdh", "rhdh-ns", 1, "backstage", "1.5.0", "1.4.0", "Install complete")
+	cfg := newTestConfig(t, dir)
+	cfg.HelmConfigFactory = fakeHelmConfig(rel)
+
+	// release.NewAccessor is a package variable in helm; swap it for one
+	// that fails so the defensive accessor-error path is exercised.
+	origAccessor := release.NewAccessor
+	release.NewAccessor = func(_ release.Releaser) (release.Accessor, error) {
+		return nil, fmt.Errorf("simulated accessor failure")
+	}
+	defer func() { release.NewAccessor = origAccessor }()
+
+	h := &Helm{}
+	releaseDir := filepath.Join(dir, "release-data")
+	_ = os.MkdirAll(releaseDir, 0o755)
+
+	h.collectReleaseData(context.Background(), cfg, "rhdh-ns", "rhdh", releaseDir,
+		make(map[string]bool))
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d: %v", len(recorded), recorded)
+	}
+	if !strings.Contains(recorded[0].Error(), "access release rhdh") {
+		t.Errorf("recorded failure = %q, want it to mention 'access release rhdh'", recorded[0].Error())
+	}
+}
+
 func TestGatherNativeReleases_ConfigError(t *testing.T) {
 	dir := t.TempDir()
 	cfg := newTestConfig(t, dir)

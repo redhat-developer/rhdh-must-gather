@@ -24,6 +24,20 @@ import (
 	"github.com/redhat-developer/rhdh-must-gather/internal/sanitize"
 )
 
+// collectorFailure records the name of a collector that did not complete
+// successfully. Only the collector name (a fixed string from the registry)
+// is stored; the raw error is logged separately and must not be written to
+// the marker file, because the marker is written before sanitization and
+// the error may contain cluster-specific details.
+type collectorFailure struct {
+	name string
+}
+
+// gatherIncompleteFile is the marker file name. The .txt extension ensures
+// the sanitizer processes it (sanitize.Run only processes .yaml, .yml,
+// .json, .txt, and .log files by extension).
+const gatherIncompleteFile = "GATHER-INCOMPLETE.txt"
+
 func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 	log.Init()
 
@@ -158,6 +172,7 @@ func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 		log.Info("Limiting collection to namespaces: %s", strings.Join(collectorCfg.TargetNamespaces, ", "))
 	}
 
+	var failures []collectorFailure
 	for _, name := range scripts {
 		if interrupted.Load() {
 			break
@@ -166,8 +181,16 @@ func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 		// the lookup cannot miss; TestRegistryIntegrity keeps that invariant.
 		c, _ := collector.Get(name)
 		log.Info("running %s", c.Name())
-		if err := c.Run(ctx, collectorCfg); err != nil {
-			log.Warn("Failed to run %s: %v, continuing with next collector...", c.Name(), err)
+		runErr := c.Run(ctx, collectorCfg)
+		// Best-effort sub-collections (writeCollectError and
+		// per-namespace list loops) record failures on the shared config
+		// instead of returning them. Drain the record now so every
+		// failure is attributed to the collector that just ran.
+		recorded := collectorCfg.DrainFailures()
+		if runErr != nil || len(recorded) > 0 {
+			log.Warn("Failed to run %s: %v, continuing with next collector...",
+				c.Name(), errors.Join(append([]error{runErr}, recorded...)...))
+			failures = append(failures, collectorFailure{name: c.Name()})
 		}
 	}
 
@@ -175,7 +198,67 @@ func runGather(cmd *cobra.Command, opts *gatherOptions) (err error) {
 		collectPodLogs(ctx, kubeClient, basePath)
 	}
 
+	// Write a GATHER-INCOMPLETE marker before sanitization so it becomes part
+	// of the bundle and is processed by the sanitizer (which handles .txt
+	// files). The marker contains only fixed strings — collector names from
+	// the registry — never raw error text.
+	if len(failures) > 0 || interrupted.Load() {
+		writeGatherIncomplete(basePath, failures, interrupted.Load())
+	} else if rerr := os.Remove(filepath.Join(basePath, gatherIncompleteFile)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		// A fully successful run clears a marker left by an earlier
+		// partial run in the same output directory. Removal happens only
+		// here, after collection completed: a run that fails during
+		// setup returns above and leaves the previous marker in place,
+		// so an existing partial bundle keeps its warning.
+		log.Warn("Failed to remove stale %s: %v", gatherIncompleteFile, rerr)
+	}
+
+	// The process exits 0 even on partial collection because both
+	// consumer paths skip data retrieval on a non-zero container exit:
+	//
+	//  - Helm chart (redhat-developer/rhdh-chart): the gather binary runs
+	//    as an init container in a Deployment (implicit restartPolicy:
+	//    Always), so a non-zero exit causes CrashLoopBackOff and prevents
+	//    the data-holder container from starting.
+	//
+	//  - oc adm must-gather (openshift/oc): waitForGatherToComplete
+	//    returns a CodeExitError on non-zero, and processNextWorkItem
+	//    propagates it without calling copyFilesFromPod, so the gathered
+	//    data is never copied to the host.
+	//
+	// The GATHER-INCOMPLETE.txt marker is the signal for downstream
+	// tooling; changing the exit code requires coordinated consumer work.
 	return nil
+}
+
+// writeGatherIncomplete writes a GATHER-INCOMPLETE.txt marker file at the
+// bundle root. The file lists which collectors failed (by their registered
+// name only) and whether collection was interrupted. Only fixed strings
+// appear in the marker; raw error text is logged separately and never
+// written here, because the marker is created before sanitization.
+func writeGatherIncomplete(basePath string, failures []collectorFailure, wasInterrupted bool) {
+	path := filepath.Join(basePath, gatherIncompleteFile)
+
+	var sb strings.Builder
+	sb.WriteString("RHDH must-gather collection was incomplete.\n\n")
+
+	if wasInterrupted {
+		sb.WriteString("Collection was interrupted by signal.\n\n")
+	}
+
+	if len(failures) > 0 {
+		fmt.Fprintf(&sb, "Failed collectors (%d):\n", len(failures))
+		for _, f := range failures {
+			fmt.Fprintf(&sb, "  - %s\n", f.name)
+		}
+		sb.WriteString("\nSee gather logs for error details.\n")
+	}
+
+	if werr := os.WriteFile(path, []byte(sb.String()), 0o644); werr != nil {
+		log.Warn("Failed to write %s marker: %v", gatherIncompleteFile, werr)
+		return
+	}
+	log.Warn("Wrote %s marker to %s", gatherIncompleteFile, path)
 }
 
 var serviceAccountNSFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"

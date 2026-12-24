@@ -39,6 +39,13 @@ type Config struct {
 	PodOps            PodOps
 	HelmConfigFactory func(namespace string) (*action.Configuration, error)
 
+	// failures holds collection failures recorded by best-effort helpers
+	// (writeCollectError, per-namespace list loops) that cannot return
+	// them to their caller. The gather loop drains the record after each
+	// collector Run so every failure is attributed to the collector that
+	// produced it. Collectors run sequentially, so no locking is needed.
+	failures []error
+
 	// nsMu/nsCache/nsResolved memoize ResolveNamespaces per run (see
 	// namespaces.go). A resolution with failed detection steps is not
 	// memoized, so a later consumer retries it.
@@ -49,6 +56,22 @@ type Config struct {
 	// cluster caches cluster-wide listings shared by namespace resolution
 	// and the collectors (see clusterstate.go).
 	cluster clusterState
+}
+
+// RecordFailure records a collection failure that a best-effort helper
+// could not return to its caller. nil errors are ignored.
+func (c *Config) RecordFailure(err error) {
+	if err != nil {
+		c.failures = append(c.failures, err)
+	}
+}
+
+// DrainFailures returns the failures recorded since the last drain and
+// resets the record. The gather loop calls it after each collector Run.
+func (c *Config) DrainFailures() []error {
+	f := c.failures
+	c.failures = nil
+	return f
 }
 
 type Collector interface {

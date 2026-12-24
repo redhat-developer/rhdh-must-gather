@@ -32,7 +32,7 @@ func (i *Ingress) Run(ctx context.Context, cfg *Config) error {
 		return list.Items, nil
 	})
 	if err != nil {
-		writeCollectError(outPath, "list ingresses", err)
+		cfg.writeCollectError(outPath, "list ingresses", err)
 		return nil
 	}
 
