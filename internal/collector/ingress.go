@@ -2,8 +2,6 @@ package collector
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,46 +24,35 @@ func (i *Ingress) Run(ctx context.Context, cfg *Config) error {
 
 	outPath := filepath.Join(cfg.BasePath, "all-ingresses.txt")
 
-	namespaces := cfg.Namespaces()
-
-	var ingresses []networkingv1.Ingress
-	if namespaces == nil {
-		list, err := cfg.Client.Clientset.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
+	ingresses, err := listScoped(ctx, cfg, "ingresses", func(ctx context.Context, ns string) ([]networkingv1.Ingress, error) {
+		list, err := cfg.Client.Clientset.NetworkingV1().Ingresses(ns).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			cfg.writeCollectError(outPath, "list ingresses", err)
-			return nil
+			return nil, err
 		}
-		ingresses = list.Items
-	} else {
-		for _, ns := range namespaces {
-			list, err := cfg.Client.Clientset.NetworkingV1().Ingresses(ns).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				log.Warn("Failed to list ingresses in namespace %s: %v", ns, err)
-				cfg.RecordFailure(fmt.Errorf("list ingresses in namespace %s: %w", ns, err))
-				continue
-			}
-			ingresses = append(ingresses, list.Items...)
+		return list.Items, nil
+	})
+	if err != nil {
+		cfg.writeCollectError(outPath, "list ingresses", err)
+		return nil
+	}
+
+	rows := make([][]string, len(ingresses))
+	for i := range ingresses {
+		ing := &ingresses[i]
+		rows[i] = []string{
+			ing.Namespace,
+			ing.Name,
+			ingressClass(ing),
+			ingressHosts(ing.Spec.Rules),
+			ingressAddress(ing.Status.LoadBalancer.Ingress),
+			ingressPorts(ing.Spec.Rules, ing.Spec.TLS, ing.Spec.DefaultBackend),
+			duration.ShortHumanDuration(time.Since(ing.CreationTimestamp.Time)),
 		}
 	}
-
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%-15s %-45s %-15s %-50s %-50s %-10s %s\n",
-		"NAMESPACE", "NAME", "CLASS", "HOSTS", "ADDRESS", "PORTS", "AGE")
-	for _, ing := range ingresses {
-		class := ingressClass(&ing)
-		hosts := ingressHosts(ing.Spec.Rules)
-		address := ingressAddress(ing.Status.LoadBalancer.Ingress)
-		ports := ingressPorts(ing.Spec.Rules, ing.Spec.TLS, ing.Spec.DefaultBackend)
-		age := duration.ShortHumanDuration(time.Since(ing.CreationTimestamp.Time))
-		fmt.Fprintf(&sb, "%-15s %-45s %-15s %-50s %-50s %-10s %s\n",
-			ing.Namespace, ing.Name, class, hosts, address, ports, age)
-	}
-
-	if len(ingresses) == 0 {
-		sb.WriteString("No resources found\n")
-	}
-
-	return os.WriteFile(outPath, []byte(sb.String()), 0o644)
+	return writeSimpleTable(outPath,
+		[]int{15, 45, 15, 50, 50, 10},
+		[]string{"NAMESPACE", "NAME", "CLASS", "HOSTS", "ADDRESS", "PORTS", "AGE"},
+		rows, "No resources found\n")
 }
 
 func ingressHosts(rules []networkingv1.IngressRule) string {

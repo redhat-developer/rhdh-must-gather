@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -453,4 +454,66 @@ func TestListResourceNames_UnknownKind(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for unknown kind")
 	}
+}
+
+func TestWriteSimpleTable(t *testing.T) {
+	t.Run("pads every column when a width is given for the last one", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "table.txt")
+		err := writeSimpleTable(path,
+			[]int{10, 10},
+			[]string{"A", "B"},
+			[][]string{{"x", "y"}},
+			"")
+		if err != nil {
+			t.Fatalf("writeSimpleTable: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		want := fmt.Sprintf("%-10s %-10s\n%-10s %-10s\n", "A", "B", "x", "y")
+		if string(data) != want {
+			t.Errorf("got %q, want %q", data, want)
+		}
+	})
+
+	t.Run("leaves the last column unpadded when no width is given for it", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "table.txt")
+		err := writeSimpleTable(path,
+			[]int{10},
+			[]string{"A", "B"},
+			[][]string{{"x", "y"}},
+			"")
+		if err != nil {
+			t.Fatalf("writeSimpleTable: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		want := fmt.Sprintf("%-10s %s\n%-10s %s\n", "A", "B", "x", "y")
+		if string(data) != want {
+			t.Errorf("got %q, want %q", data, want)
+		}
+	})
+
+	t.Run("writes the empty message instead of rows", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "table.txt")
+		err := writeSimpleTable(path,
+			[]int{10},
+			[]string{"A", "B"},
+			nil,
+			"No resources found\n")
+		if err != nil {
+			t.Fatalf("writeSimpleTable: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		want := fmt.Sprintf("%-10s %s\nNo resources found\n", "A", "B")
+		if string(data) != want {
+			t.Errorf("got %q, want %q", data, want)
+		}
+	})
 }

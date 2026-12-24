@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +230,16 @@ func TestResolveHeapDumpInstances_EnvFallback(t *testing.T) {
 
 func noopClean(_, _, _, _ string) error { return nil }
 
+func excludeAllDefaultArgs() []string {
+	var args []string
+	for _, r := range collector.All() {
+		if r.RunMode == collector.Default {
+			args = append(args, "--without-"+r.Name)
+		}
+	}
+	return args
+}
+
 func fakeClientFactory() (*kube.Client, error) {
 	fakeClient := fakeclientset.NewSimpleClientset()
 	fd := fakeClient.Discovery().(*fakediscovery.FakeDiscovery)
@@ -263,11 +273,7 @@ func TestRunGather_FullFlow(t *testing.T) {
 
 	cmd := newRootCmd()
 	// Exclude all collectors to avoid actual collection
-	args := make([]string, 0, len(mandatoryScripts))
-	for _, s := range mandatoryScripts {
-		args = append(args, "--without-"+s)
-	}
-	_ = cmd.ParseFlags(args)
+	_ = cmd.ParseFlags(excludeAllDefaultArgs())
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -321,11 +327,7 @@ func TestRunGather_WithSecrets(t *testing.T) {
 	t.Setenv("BASE_COLLECTION_PATH", dir)
 
 	cmd := newRootCmd()
-	args := make([]string, 0, len(mandatoryScripts))
-	for _, s := range mandatoryScripts {
-		args = append(args, "--without-"+s)
-	}
-	_ = cmd.ParseFlags(args)
+	_ = cmd.ParseFlags(excludeAllDefaultArgs())
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -344,11 +346,7 @@ func TestRunGather_WithHeapDumps(t *testing.T) {
 	t.Setenv("BASE_COLLECTION_PATH", dir)
 
 	cmd := newRootCmd()
-	args := make([]string, 0, len(mandatoryScripts))
-	for _, s := range mandatoryScripts {
-		args = append(args, "--without-"+s)
-	}
-	_ = cmd.ParseFlags(args)
+	_ = cmd.ParseFlags(excludeAllDefaultArgs())
 
 	opts := &gatherOptions{
 		heapDumpMethod:    "sigusr2",
@@ -368,11 +366,7 @@ func TestRunGather_WithNamespaces(t *testing.T) {
 	t.Setenv("BASE_COLLECTION_PATH", dir)
 
 	cmd := newRootCmd()
-	args := make([]string, 0, len(mandatoryScripts))
-	for _, s := range mandatoryScripts {
-		args = append(args, "--without-"+s)
-	}
-	_ = cmd.ParseFlags(args)
+	_ = cmd.ParseFlags(excludeAllDefaultArgs())
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -386,54 +380,33 @@ func TestRunGather_WithNamespaces(t *testing.T) {
 	}
 }
 
-// failingCollector is a test double that always returns an error.
-type failingCollector struct {
-	name string
-}
-
-func (f *failingCollector) Name() string { return f.name }
-
-func (f *failingCollector) Run(_ context.Context, _ *collector.Config) error {
-	return fmt.Errorf("simulated failure in %s", f.name)
-}
-
-// recordingCollector is a test double that records whether Run was called
-// and writes a sentinel file into the output directory.
-type recordingCollector struct {
-	name string
-	ran  bool
-}
-
-func (r *recordingCollector) Name() string { return r.name }
-
-func (r *recordingCollector) Run(_ context.Context, cfg *collector.Config) error {
-	r.ran = true
-	dir := filepath.Join(cfg.BasePath, r.name)
-	_ = os.MkdirAll(dir, 0o755)
-	_ = os.WriteFile(filepath.Join(dir, "ran.txt"), []byte("ok\n"), 0o644)
-	return nil
+// withoutAllExcept returns cobra args that exclude every Default collector
+// except the named ones, so tests can run a small set of real collectors.
+// AlwaysOn collectors (network-policies) still run and succeed against the
+// fake client.
+func withoutAllExcept(keep ...string) []string {
+	var args []string
+	for _, r := range collector.All() {
+		if r.RunMode == collector.Default && !slices.Contains(keep, r.Name) {
+			args = append(args, "--without-"+r.Name)
+		}
+	}
+	return args
 }
 
 func TestRunGather_CollectorFailure_WritesMarkerAndExitsZero(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("BASE_COLLECTION_PATH", dir)
 
-	// Register a failing collector temporarily
-	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
-	for k, v := range collector.Registry {
-		origRegistry[k] = v
+	// Make the always-on network-policies collector return an error from
+	// Run: a regular file at its output directory path makes MkdirAll
+	// fail.
+	if err := os.WriteFile(filepath.Join(dir, "network-policies"), []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	collector.Registry["failing-test"] = &failingCollector{name: "failing-test"}
-	defer func() {
-		collector.Registry = origRegistry
-	}()
-
-	origScripts := mandatoryScripts
-	mandatoryScripts = []string{"failing-test"}
-	defer func() { mandatoryScripts = origScripts }()
 
 	cmd := newRootCmd()
-	_ = cmd.ParseFlags([]string{})
+	_ = cmd.ParseFlags(excludeAllDefaultArgs())
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -455,11 +428,11 @@ func TestRunGather_CollectorFailure_WritesMarkerAndExitsZero(t *testing.T) {
 		t.Fatalf("%s marker not created: %v", gatherIncompleteFile, err)
 	}
 	content := string(data)
-	if !strings.Contains(content, "failing-test") {
+	if !strings.Contains(content, "network-policies") {
 		t.Errorf("marker content missing collector name, got %q", content)
 	}
 	// Raw error text must NOT appear in the marker
-	if strings.Contains(content, "simulated failure") {
+	if strings.Contains(content, dir) || strings.Contains(content, "not a directory") {
 		t.Error("marker must not contain raw error text (leak risk)")
 	}
 
@@ -473,23 +446,11 @@ func TestRunGather_AllCollectorsSucceed_NoMarker(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("BASE_COLLECTION_PATH", dir)
 
-	// Register a recording collector and run it as the only mandatory script
-	// so we prove a successful collector actually ran, not just that an empty
-	// script list produces no marker.
-	rec := &recordingCollector{name: "success-test"}
-	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
-	for k, v := range collector.Registry {
-		origRegistry[k] = v
-	}
-	collector.Registry["success-test"] = rec
-	defer func() { collector.Registry = origRegistry }()
-
-	origScripts := mandatoryScripts
-	mandatoryScripts = []string{"success-test"}
-	defer func() { mandatoryScripts = origScripts }()
-
+	// Run the real route collector as the only Default collector: on a
+	// non-OpenShift fake cluster it writes its "not available" note and
+	// succeeds, proving a successful collector run produces no marker.
 	cmd := newRootCmd()
-	_ = cmd.ParseFlags([]string{})
+	_ = cmd.ParseFlags(withoutAllExcept("route"))
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -500,13 +461,14 @@ func TestRunGather_AllCollectorsSucceed_NoMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runGather should succeed: %v", err)
 	}
-	if !rec.ran {
-		t.Fatal("successful collector was never executed")
-	}
 
-	// Verify collector output exists
-	if _, err := os.Stat(filepath.Join(dir, "success-test", "ran.txt")); err != nil {
-		t.Error("successful collector output missing")
+	// The collector actually ran and wrote its output.
+	routesData, rerr := os.ReadFile(filepath.Join(dir, "all-routes.txt"))
+	if rerr != nil {
+		t.Fatalf("all-routes.txt missing: %v", rerr)
+	}
+	if !strings.Contains(string(routesData), "not an OpenShift cluster") {
+		t.Errorf("unexpected route output: %q", string(routesData))
 	}
 
 	markerPath := filepath.Join(dir, gatherIncompleteFile)
@@ -524,11 +486,7 @@ func TestRunGather_StaleMarkerRemoved(t *testing.T) {
 	_ = os.WriteFile(staleMarker, []byte("stale"), 0o644)
 
 	cmd := newRootCmd()
-	args := make([]string, 0, len(mandatoryScripts))
-	for _, s := range mandatoryScripts {
-		args = append(args, "--without-"+s)
-	}
-	_ = cmd.ParseFlags(args)
+	_ = cmd.ParseFlags(excludeAllDefaultArgs())
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -561,11 +519,7 @@ func TestRunGather_StaleMarkerRemovalFailureIsBestEffort(t *testing.T) {
 	}
 
 	cmd := newRootCmd()
-	args := make([]string, 0, len(mandatoryScripts))
-	for _, s := range mandatoryScripts {
-		args = append(args, "--without-"+s)
-	}
-	_ = cmd.ParseFlags(args)
+	_ = cmd.ParseFlags(excludeAllDefaultArgs())
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -649,12 +603,8 @@ func TestRunGather_RecordedCollectorFailure_WritesMarker(t *testing.T) {
 	// client. Production collectors record such failures on the config
 	// instead of returning them, so the gather loop must drain the
 	// record to mark the run incomplete.
-	origScripts := mandatoryScripts
-	mandatoryScripts = []string{"route"}
-	defer func() { mandatoryScripts = origScripts }()
-
 	cmd := newRootCmd()
-	_ = cmd.ParseFlags([]string{})
+	_ = cmd.ParseFlags(withoutAllExcept("route"))
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
@@ -690,35 +640,22 @@ func TestRunGather_HealthyCollectorRunsAfterFailure(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("BASE_COLLECTION_PATH", dir)
 
-	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
-	for k, v := range collector.Registry {
-		origRegistry[k] = v
-	}
-	collector.Registry["failing-test"] = &failingCollector{name: "failing-test"}
-	rec := &recordingCollector{name: "after-failure"}
-	collector.Registry["after-failure"] = rec
-	defer func() { collector.Registry = origRegistry }()
-
-	origScripts := mandatoryScripts
-	mandatoryScripts = []string{"failing-test", "after-failure"}
-	defer func() { mandatoryScripts = origScripts }()
-
+	// route runs before ingress in the registry. Make route's list fail
+	// while ingress succeeds, proving a collector failure does not abort
+	// the run.
 	cmd := newRootCmd()
-	_ = cmd.ParseFlags([]string{})
+	_ = cmd.ParseFlags(withoutAllExcept("route", "ingress"))
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
-		clientFactory:  fakeClientFactory,
+		clientFactory:  routeListFailureClientFactory,
 		cleanFunc:      noopClean,
 	}
 	_ = runGather(cmd, opts)
 
 	// The healthy collector MUST have been executed despite the earlier failure
-	if !rec.ran {
+	if _, err := os.Stat(filepath.Join(dir, "all-ingresses.txt")); err != nil {
 		t.Fatal("healthy collector after failure was not executed — collection aborted early")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "after-failure", "ran.txt")); err != nil {
-		t.Error("healthy collector output file missing — it did not write its data")
 	}
 
 	// Marker exists because one collector failed
@@ -730,11 +667,11 @@ func TestRunGather_HealthyCollectorRunsAfterFailure(t *testing.T) {
 	if !strings.Contains(content, "Failed collectors (1)") {
 		t.Errorf("expected exactly 1 failure, got %q", content)
 	}
-	if !strings.Contains(content, "failing-test") {
-		t.Errorf("expected failing-test in marker, got %q", content)
+	if !strings.Contains(content, "- route") {
+		t.Errorf("expected route in marker, got %q", content)
 	}
 	// The healthy collector must NOT appear in the failure list
-	if strings.Contains(content, "after-failure") {
+	if strings.Contains(content, "ingress") {
 		t.Error("healthy collector should not be listed as failed")
 	}
 }
@@ -848,23 +785,14 @@ func TestRunGather_Regression_MarkerOnFailure(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("BASE_COLLECTION_PATH", dir)
 
-	origRegistry := make(map[string]collector.Collector, len(collector.Registry))
-	for k, v := range collector.Registry {
-		origRegistry[k] = v
-	}
-	collector.Registry["regression-fail"] = &failingCollector{name: "regression-fail"}
-	defer func() { collector.Registry = origRegistry }()
-
-	origScripts := mandatoryScripts
-	mandatoryScripts = []string{"regression-fail"}
-	defer func() { mandatoryScripts = origScripts }()
-
+	// The real route collector fails to list routes against the fake
+	// client and records the failure instead of returning it.
 	cmd := newRootCmd()
-	_ = cmd.ParseFlags([]string{})
+	_ = cmd.ParseFlags(withoutAllExcept("route"))
 
 	opts := &gatherOptions{
 		heapDumpMethod: "inspector",
-		clientFactory:  fakeClientFactory,
+		clientFactory:  routeListFailureClientFactory,
 		cleanFunc:      noopClean,
 	}
 	_ = runGather(cmd, opts)
@@ -873,38 +801,6 @@ func TestRunGather_Regression_MarkerOnFailure(t *testing.T) {
 	markerPath := filepath.Join(dir, "GATHER-INCOMPLETE.txt")
 	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
 		t.Fatal("REGRESSION RHDHBUGS-4120: collector failed but no GATHER-INCOMPLETE.txt marker was written")
-	}
-}
-
-func TestRunGather_UnknownCollector(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("BASE_COLLECTION_PATH", dir)
-
-	cmd := newRootCmd()
-	// Exclude all mandatory scripts
-	args := make([]string, 0, len(mandatoryScripts))
-	for _, s := range mandatoryScripts {
-		args = append(args, "--without-"+s)
-	}
-	_ = cmd.ParseFlags(args)
-
-	// Add a nonexistent collector to the mandatory list temporarily
-	origScripts := mandatoryScripts
-	mandatoryScripts = []string{"nonexistent-collector"}
-	defer func() { mandatoryScripts = origScripts }()
-
-	// Re-parse without exclusions so the unknown collector is included
-	cmd2 := newRootCmd()
-	_ = cmd2.ParseFlags([]string{})
-
-	opts := &gatherOptions{
-		heapDumpMethod: "inspector",
-		clientFactory:  fakeClientFactory,
-		cleanFunc:      noopClean,
-	}
-	err := runGather(cmd2, opts)
-	if err != nil {
-		t.Fatalf("runGather should not fail for unknown collector: %v", err)
 	}
 }
 

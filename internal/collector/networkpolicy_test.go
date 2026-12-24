@@ -245,8 +245,14 @@ func TestNetworkPolicies_AutoDetectEmpty(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "network-policies", "no-namespaces.txt")); err != nil {
 		t.Fatalf("expected no-namespaces.txt: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "network-policies", "summary.txt")); err == nil {
-		t.Error("summary.txt should not exist when no namespaces are found")
+	// The empty case still produces the artifacts a connectivity
+	// investigation needs: peer namespaces and the troubleshooting summary.
+	if _, err := os.Stat(filepath.Join(dir, "network-policies", "peer-namespaces")); err != nil {
+		t.Errorf("expected peer-namespaces/ in the empty case: %v", err)
+	}
+	summary := mustRead(t, filepath.Join(dir, "network-policies", "summary.txt"))
+	if !strings.Contains(summary, "RHDH namespaces collected:") {
+		t.Errorf("summary.txt = %q, want it to contain the summary header", summary)
 	}
 }
 

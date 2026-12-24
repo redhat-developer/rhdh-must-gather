@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -138,40 +139,6 @@ func TestIngress_Run_NamespaceListError_RecordsFailure(t *testing.T) {
 	}
 	if !strings.Contains(recorded[0].Error(), "list ingresses in namespace ns1") {
 		t.Errorf("recorded failure = %q, want it to mention the namespace", recorded[0].Error())
-	}
-}
-
-func TestIngress_Run_ListError_RecordsFailure(t *testing.T) {
-	dir := t.TempDir()
-
-	cfg := newTestConfig(t, dir)
-	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "ingresses",
-		func(_ k8stesting.Action) (bool, runtime.Object, error) {
-			return true, nil, fmt.Errorf("ingress list denied")
-		})
-
-	i := &Ingress{}
-	// Run returns nil on this path: the error is written to the bundle
-	// and recorded for the gather loop.
-	if err := i.Run(context.Background(), cfg); err != nil {
-		t.Fatalf("Run should not fail hard on a list error: %v", err)
-	}
-
-	// The error artifact must be part of the bundle.
-	data, err := os.ReadFile(filepath.Join(dir, "all-ingresses.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "ingress list denied") {
-		t.Errorf("expected error message in output, got %q", string(data))
-	}
-
-	recorded := cfg.DrainFailures()
-	if len(recorded) != 1 {
-		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
-	}
-	if !strings.Contains(recorded[0].Error(), "list ingresses") {
-		t.Errorf("recorded failure = %q, want it to mention 'list ingresses'", recorded[0].Error())
 	}
 }
 
@@ -340,5 +307,37 @@ func TestIngressAddress(t *testing.T) {
 				t.Errorf("ingressAddress() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestIngress_Run_ListError pins the cluster-wide failure path: the error is
+// recorded in the output directory, recorded on the config for the gather
+// loop, and the collector does not fail the run.
+func TestIngress_Run_ListError(t *testing.T) {
+	dir := t.TempDir()
+	cfg := newTestConfig(t, dir)
+	cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "ingresses",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("ingresses down")
+		})
+
+	if err := (&Ingress{}).Run(context.Background(), cfg); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "all-ingresses.txt"))
+	if err != nil {
+		t.Fatalf("expected all-ingresses.txt with the collect error: %v", err)
+	}
+	if !strings.Contains(string(data), "list ingresses") {
+		t.Errorf("all-ingresses.txt = %q, want it to record the listing failure", data)
+	}
+
+	recorded := cfg.DrainFailures()
+	if len(recorded) != 1 {
+		t.Fatalf("expected 1 recorded failure, got %d", len(recorded))
+	}
+	if !strings.Contains(recorded[0].Error(), "list ingresses") {
+		t.Errorf("recorded failure = %q, want it to mention 'list ingresses'", recorded[0].Error())
 	}
 }

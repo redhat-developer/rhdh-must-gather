@@ -119,6 +119,12 @@ func TestRoute_Run_WithRoutes(t *testing.T) {
 	if !strings.Contains(content, "backstage.apps.example.com") {
 		t.Error("expected route host in output")
 	}
+	// The original byte format padded every column, HOST included; support
+	// tooling that diffs these files by fixed offsets depends on that.
+	wantLine := fmt.Sprintf("%-30s %-40s %-50s\n", "rhdh", "backstage", "backstage.apps.example.com")
+	if !strings.Contains(content, wantLine) {
+		t.Errorf("route table lost its column padding:\ngot  %q\nwant %q", content, wantLine)
+	}
 }
 
 func TestRoute_Run_WithNamespaceFilter(t *testing.T) {

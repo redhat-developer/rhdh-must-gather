@@ -65,6 +65,27 @@ On Fedora/RHEL these are typically already installed. On Debian/Ubuntu, install 
 sudo apt-get install python3 python3-pip python3-dnf podman skopeo rpm
 ```
 
+#### Adding a new collector
+
+1. Create a new Go type implementing the collector interface in `internal/collector/`
+2. Add one entry to `registry` in `internal/collector/collector.go`, choosing its `RunMode`:
+   - `Default` — runs unless the user passes `--without-<name>`
+   - `AlwaysOn` — always runs, no flag (e.g. `network-policies`)
+   - `OptIn` — off unless the user passes `--with-<name>` (e.g. `cluster-info`)
+
+   Execution order follows registry order; use `RunAfter` when a collector reads
+   another collector's output from the collection directory. No changes to
+   `internal/cli/` are needed.
+3. Use the Kubernetes client-go SDK for API access (no shell-outs)
+4. Respect `Config.TargetNamespaces` for namespace filtering; if the collector
+   needs the run's RHDH namespace list, call `Config.ResolveNamespaces(ctx)` —
+   it is memoized per run, so it is cheap to call and every collector sees the
+   same list. Resolution merges the orchestrator collector's
+   `detected-namespaces.txt` artifact, so such a collector must declare
+   `RunAfter: ["orchestrator"]` in its registry entry and be listed in
+   `TestInRunOrder_ResolutionConsumersRunAfterOrchestrator`
+5. Respect `Config.WithSecrets` when collecting secrets
+
 ### Building the Image
 
 ```bash
