@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakedynamic "k8s.io/client-go/dynamic/fake"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -392,8 +393,9 @@ func TestAddOrchestratorNamespaces(t *testing.T) {
 	dir := t.TempDir()
 	orchDir := filepath.Join(dir, "orchestrator")
 	_ = os.MkdirAll(orchDir, 0o755)
+	// Blank lines are skipped while still counting as consumed input.
 	_ = os.WriteFile(filepath.Join(orchDir, "detected-namespaces.txt"),
-		[]byte("orch-ns1\norch-ns2\n"), 0o644)
+		[]byte("orch-ns1\n\n   \norch-ns2\n"), 0o644)
 
 	cfg := &Config{BasePath: dir}
 	nsSet := make(map[string]struct{})
@@ -511,5 +513,28 @@ func TestDetectHelmNamespaces_DegradedOnListingFailure(t *testing.T) {
 	nsSet := make(map[string]struct{})
 	if err := detectHelmNamespaces(context.Background(), cfg, nsSet); err == nil {
 		t.Error("expected the listing failure to surface for retry")
+	}
+}
+
+// TestDetectCRNamespaces_ListErrorIsDegraded pins the failure semantics
+// behind the API-group distinction: with the group present, a failed Backstage
+// CR listing is an error, so the resolution that consumes it is retried
+// rather than memoized.
+func TestDetectCRNamespaces_ListErrorIsDegraded(t *testing.T) {
+	backstageGVR := schema.GroupVersionResource{
+		Group: "rhdh.redhat.com", Version: "v1alpha5", Resource: "backstages",
+	}
+	cfg := newTestConfig(t, t.TempDir(),
+		withAPIGroups("rhdh.redhat.com/v1alpha5"),
+		withDynamicObjs(map[schema.GroupVersionResource]string{backstageGVR: "BackstageList"}),
+	)
+	cfg.Client.Dynamic.(*fakedynamic.FakeDynamicClient).PrependReactor("list", "backstages",
+		func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("cr listing forbidden")
+		})
+
+	nsSet := make(map[string]struct{})
+	if err := detectCRNamespaces(context.Background(), cfg, nsSet); err == nil {
+		t.Error("expected the CR listing failure to surface for retry")
 	}
 }
