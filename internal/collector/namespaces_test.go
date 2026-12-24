@@ -407,6 +407,15 @@ func TestAddOrchestratorNamespaces(t *testing.T) {
 	if _, ok := nsSet["orch-ns2"]; !ok {
 		t.Error("expected orch-ns2")
 	}
+	// Blank and whitespace-only lines must not create entries: pin the set
+	// size and the absence of an empty-string namespace, so removing the
+	// guard in addOrchestratorNamespaces fails here.
+	if len(nsSet) != 2 {
+		t.Errorf("nsSet = %v, want exactly orch-ns1 and orch-ns2", nsSet)
+	}
+	if _, ok := nsSet[""]; ok {
+		t.Error("blank lines must not create an empty namespace entry")
+	}
 }
 
 func TestAddOrchestratorNamespaces_NoFile(t *testing.T) {
