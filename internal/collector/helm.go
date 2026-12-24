@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -35,12 +34,6 @@ type Helm struct{}
 func (h *Helm) Name() string { return "helm" }
 
 const helmTimestampLayout = "2006-01-02 15:04:05.999999999 -0700 MST"
-
-var (
-	rhdhPatternRE      = regexp.MustCompile(`(?i)(backstage|rhdh|developer-hub)`)
-	rhdhImagePatternRE = regexp.MustCompile(`(?i)(quay\.io/rhdh|registry\.redhat\.io/rhdh|ghcr\.io/backstage/backstage)`)
-	mustGatherRE       = regexp.MustCompile(`(?i)must-gather`)
-)
 
 func (h *Helm) Run(ctx context.Context, cfg *Config) error {
 	log.Info("Starting Helm data collection...")
@@ -77,6 +70,12 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 		return 0
 	}
 
+	// The collector lists full releases on its own instead of sharing a
+	// memoized listing with detection: full release objects (chart, manifest,
+	// values) must stay garbage-collectable once this collector finishes. A
+	// successful cluster-wide listing is shared with namespace detection as
+	// small refs before the full objects go out of scope; a scoped listing is
+	// not, because it does not cover the cluster.
 	listAction := action.NewList(actionCfg)
 	listAction.AllNamespaces = true
 	if ns := cfg.Namespaces(); ns != nil {
@@ -89,6 +88,9 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 		writeCollectError(filepath.Join(helmDir, "all-rhdh-releases.txt"), "helm list", err)
 		return 0
 	}
+	if listAction.AllNamespaces {
+		cfg.warmHelmReleaseRefs(allReleases)
+	}
 
 	var rhdhReleases []release.Accessor
 	for _, rel := range allReleases {
@@ -97,7 +99,7 @@ func (h *Helm) gatherNativeReleases(ctx context.Context, cfg *Config, helmDir st
 			continue
 		}
 		chartName := chartNameFromAccessor(acc)
-		if rhdhPatternRE.MatchString(chartName) && !mustGatherRE.MatchString(chartName) {
+		if isRHDHName(chartName) && !isMustGatherName(chartName) {
 			if cfg.ShouldInclude(acc.Namespace()) {
 				rhdhReleases = append(rhdhReleases, acc)
 			}
@@ -286,32 +288,40 @@ func (h *Helm) gatherStandaloneDeployments(ctx context.Context, cfg *Config, hel
 	standaloneDir := filepath.Join(helmDir, "standalone")
 	client := cfg.Client.Clientset
 
-	selector := "app.kubernetes.io/managed-by=Helm"
-	namespaces := cfg.Namespaces()
-
+	// The cluster-wide deployment listing is shared with namespace
+	// auto-detection; a scoped listing (--namespaces) is this collector's
+	// own. StatefulSets have no second consumer and are always listed here.
 	var allDeps []appsv1.Deployment
 	var allSTS []appsv1.StatefulSet
-
-	if namespaces == nil {
-		deps, err := client.AppsV1().Deployments("").List(ctx, metav1.ListOptions{LabelSelector: selector})
-		if err == nil {
-			allDeps = deps.Items
+	if cfg.Namespaces() == nil {
+		deps, dErr := cfg.clusterHelmDeployments(ctx)
+		if dErr != nil {
+			log.Warn("Failed to list Helm-managed deployments: %v", dErr)
 		}
-		sts, err := client.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{LabelSelector: selector})
-		if err == nil {
+		allDeps = deps
+		sts, sErr := client.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
+		if sErr != nil {
+			log.Warn("Failed to list Helm-managed statefulsets: %v", sErr)
+		} else {
 			allSTS = sts.Items
 		}
 	} else {
-		for _, ns := range namespaces {
-			deps, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
-			if err == nil {
-				allDeps = append(allDeps, deps.Items...)
+		// listScoped warns and skips per-namespace failures itself, so it
+		// never returns an error in the scoped branch.
+		allDeps, _ = listScoped(ctx, cfg, "deployments", func(ctx context.Context, ns string) ([]appsv1.Deployment, error) {
+			deps, err := client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
+			if err != nil {
+				return nil, err
 			}
-			sts, err := client.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
-			if err == nil {
-				allSTS = append(allSTS, sts.Items...)
+			return deps.Items, nil
+		})
+		allSTS, _ = listScoped(ctx, cfg, "statefulsets", func(ctx context.Context, ns string) ([]appsv1.StatefulSet, error) {
+			sts, err := client.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{LabelSelector: helmManagedByLabel})
+			if err != nil {
+				return nil, err
 			}
-		}
+			return sts.Items, nil
+		})
 	}
 
 	type standaloneInstance struct {
@@ -329,7 +339,7 @@ func (h *Helm) gatherStandaloneDeployments(ctx context.Context, cfg *Config, hel
 	var instances []standaloneInstance
 
 	for _, dep := range allDeps {
-		if !isRHDHHelmWorkload(dep.Labels, dep.Spec.Template.Spec) || mustGatherRE.MatchString(dep.Name) || deploymentHasContainer(&dep, okpContainer) {
+		if !isRHDHHelmWorkload(dep.Labels, dep.Spec.Template.Spec) || isMustGatherName(dep.Name) || deploymentHasContainer(&dep, okpContainer) {
 			continue
 		}
 		if processedWorkloads[workloadKey(KindDeployment, dep.Namespace, dep.Name)] || !cfg.ShouldInclude(dep.Namespace) {
@@ -348,7 +358,7 @@ func (h *Helm) gatherStandaloneDeployments(ctx context.Context, cfg *Config, hel
 	}
 
 	for _, sts := range allSTS {
-		if !isRHDHHelmWorkload(sts.Labels, sts.Spec.Template.Spec) || mustGatherRE.MatchString(sts.Name) {
+		if !isRHDHHelmWorkload(sts.Labels, sts.Spec.Template.Spec) || isMustGatherName(sts.Name) {
 			continue
 		}
 		if processedWorkloads[workloadKey(KindStatefulSet, sts.Namespace, sts.Name)] || !cfg.ShouldInclude(sts.Namespace) {
@@ -535,26 +545,6 @@ func newHelmActionConfig(cfg *Config, namespace string) (*action.Configuration, 
 		return nil, err
 	}
 	return actionCfg, nil
-}
-
-func isRHDHHelmWorkload(workloadLabels map[string]string, podSpec corev1.PodSpec) bool {
-	for _, key := range []string{"helm.sh/chart", "app.kubernetes.io/name", "app.kubernetes.io/instance"} {
-		if val, ok := workloadLabels[key]; ok && rhdhPatternRE.MatchString(val) {
-			return true
-		}
-	}
-
-	for _, c := range podSpec.Containers {
-		if rhdhImagePatternRE.MatchString(c.Image) {
-			return true
-		}
-	}
-	for _, c := range podSpec.InitContainers {
-		if rhdhImagePatternRE.MatchString(c.Image) {
-			return true
-		}
-	}
-	return false
 }
 
 func filterSecretsFromYAML(input string) string {

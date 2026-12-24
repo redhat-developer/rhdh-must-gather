@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	yamlv3 "go.yaml.in/yaml/v3"
 	"helm.sh/helm/v4/pkg/action"
@@ -243,39 +246,11 @@ func TestIsSecretDocument(t *testing.T) {
 	}
 }
 
-func TestIsRHDHHelmWorkload(t *testing.T) {
-	tests := []struct {
-		name   string
-		labels map[string]string
-		want   bool
-	}{
-		{"helm chart label", map[string]string{"helm.sh/chart": "backstage-1.0.0"}, true},
-		{"app name label", map[string]string{"app.kubernetes.io/name": "rhdh"}, true},
-		{"instance label", map[string]string{"app.kubernetes.io/instance": "developer-hub"}, true},
-		{"unrelated labels", map[string]string{"app": "nginx"}, false},
-		{"empty labels", map[string]string{}, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Use empty PodSpec (no image matching)
-			got := isRHDHHelmWorkload(tt.labels, emptyPodSpec())
-			if got != tt.want {
-				t.Errorf("isRHDHHelmWorkload(%v) = %v, want %v", tt.labels, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestHelmName(t *testing.T) {
 	h := &Helm{}
 	if got := h.Name(); got != "helm" {
 		t.Errorf("Name() = %q, want helm", got)
 	}
-}
-
-func emptyPodSpec() corev1.PodSpec {
-	return corev1.PodSpec{}
 }
 
 func makeTestRelease(name, ns string, version int, chartName, chartVersion, appVersion, description string) *releasev1.Release {
@@ -441,68 +416,6 @@ func TestWorkloadKey(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("workloadKey(%q, %q, %q) = %q, want %q", tt.kind, tt.ns, tt.name, got, tt.want)
 		}
-	}
-}
-
-func TestIsRHDHHelmWorkload_ImageMatch(t *testing.T) {
-	tests := []struct {
-		name    string
-		podSpec corev1.PodSpec
-		want    bool
-	}{
-		{
-			name: "quay.io rhdh image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "backstage", Image: "quay.io/rhdh/rhdh-hub-rhel9:latest"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "registry.redhat.io rhdh image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "backstage", Image: "registry.redhat.io/rhdh/rhdh-rhel9-operator:1.5"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "ghcr.io backstage image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "backstage", Image: "ghcr.io/backstage/backstage:latest"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "rhdh init container image",
-			podSpec: corev1.PodSpec{
-				InitContainers: []corev1.Container{
-					{Name: "init", Image: "quay.io/rhdh/rhdh-hub-rhel9:latest"},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "unrelated image",
-			podSpec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{Name: "app", Image: "postgres:15"},
-				},
-			},
-			want: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := isRHDHHelmWorkload(map[string]string{}, tt.podSpec)
-			if got != tt.want {
-				t.Errorf("isRHDHHelmWorkload() = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }
 
@@ -1998,4 +1911,47 @@ func TestCollectReleaseData_HooksSecretFiltering(t *testing.T) {
 	if strings.Contains(string(data), "Secret") {
 		t.Error("expected secrets filtered from hooks")
 	}
+}
+
+// TestGatherStandaloneDeployments_ListFailures pins the degraded listing
+// contract of the standalone phase in both scoping modes: listing failures
+// are logged, and collection continues with whatever was found.
+func TestGatherStandaloneDeployments_ListFailures(t *testing.T) {
+	failLists := func(cfg *Config) {
+		cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "deployments",
+			func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("deployments down")
+			})
+		cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "statefulsets",
+			func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("statefulsets down")
+			})
+	}
+
+	t.Run("cluster-wide", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := newTestConfig(t, dir)
+		failLists(cfg)
+
+		h := &Helm{}
+		helmDir := filepath.Join(dir, "helm")
+		_ = os.MkdirAll(helmDir, 0o755)
+		if count := h.gatherStandaloneDeployments(context.Background(), cfg, helmDir, map[string]bool{}, map[string]bool{}); count != 0 {
+			t.Errorf("count = %d, want 0 when listings fail", count)
+		}
+	})
+
+	t.Run("target namespaces", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := newTestConfig(t, dir)
+		cfg.TargetNamespaces = []string{"rhdh-ns"}
+		failLists(cfg)
+
+		h := &Helm{}
+		helmDir := filepath.Join(dir, "helm")
+		_ = os.MkdirAll(helmDir, 0o755)
+		if count := h.gatherStandaloneDeployments(context.Background(), cfg, helmDir, map[string]bool{}, map[string]bool{}); count != 0 {
+			t.Errorf("count = %d, want 0 when listings fail", count)
+		}
+	})
 }

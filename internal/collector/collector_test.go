@@ -264,6 +264,44 @@ func TestInRunOrder_DeclaredOrderIsAlreadyValid(t *testing.T) {
 	}
 }
 
+// TestInRunOrder_ResolutionConsumersRunAfterOrchestrator pins the artifact
+// dependency behind Config.ResolveNamespaces: resolution merges the
+// orchestrator collector's detected-namespaces.txt, so every consumer must
+// run after orchestrator. The per-run memoization makes this order-critical:
+// the first consumer fixes the namespace list for the whole run, so a
+// consumer scheduled before orchestrator would silently drop the orchestrator
+// namespaces for every collector.
+//
+// Every collector that calls Config.ResolveNamespaces must be listed here and
+// declare RunAfter: ["orchestrator"] in the registry.
+func TestInRunOrder_ResolutionConsumersRunAfterOrchestrator(t *testing.T) {
+	consumers := []string{"namespace-inspect", "network-policies"}
+
+	ordered := InRunOrder()
+	positions := make(map[string]int, len(ordered))
+	for i, r := range ordered {
+		positions[r.Name] = i
+	}
+
+	orchestrator, ok := positions["orchestrator"]
+	if !ok {
+		t.Fatal("orchestrator is not registered")
+	}
+
+	for _, name := range consumers {
+		pos, ok := positions[name]
+		if !ok {
+			t.Errorf("collector %q consumes ResolveNamespaces but is not registered", name)
+			continue
+		}
+		if pos <= orchestrator {
+			t.Errorf("%s runs at position %d, before orchestrator (%d): it consumes ResolveNamespaces, "+
+				"which merges the orchestrator artifact — declare RunAfter and keep it listed here",
+				name, pos, orchestrator)
+		}
+	}
+}
+
 func TestInRunOrder_ReordersDependencies(t *testing.T) {
 	// Same registrations, deliberately declared in the wrong order.
 	shuffled := []Registration{

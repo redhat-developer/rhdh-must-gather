@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -83,8 +84,8 @@ func TestPreferredVersion(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
 		c := newTestClient("apps/v1")
 		_, err := c.PreferredVersion("rhdh.redhat.com")
-		if err == nil {
-			t.Error("expected error for missing group")
+		if !errors.Is(err, ErrAPIGroupNotFound) {
+			t.Errorf("err = %v, want ErrAPIGroupNotFound", err)
 		}
 	})
 }
@@ -114,5 +115,8 @@ func TestPreferredVersion_DiscoveryError(t *testing.T) {
 	_, err := c.PreferredVersion("anything")
 	if err == nil {
 		t.Error("expected error when discovery fails")
+	}
+	if errors.Is(err, ErrAPIGroupNotFound) {
+		t.Errorf("err = %v, a failed discovery must not be mistaken for an absent group", err)
 	}
 }

@@ -2,12 +2,9 @@ package collector
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -47,41 +44,17 @@ func (r *Route) Run(ctx context.Context, cfg *Config) error {
 		return nil
 	}
 
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%-30s %-40s %-50s\n", "NAMESPACE", "NAME", "HOST")
-	for _, item := range items {
-		ns := getString(item, "metadata", "namespace")
-		name := getString(item, "metadata", "name")
-		host := getString(item, "spec", "host")
-		fmt.Fprintf(&sb, "%-30s %-40s %-50s\n", ns, name, host)
-	}
-	if len(items) == 0 {
-		sb.WriteString("No resources found\n")
-	}
-
-	return os.WriteFile(outPath, []byte(sb.String()), 0o644)
-}
-
-func listDynamic(ctx context.Context, cfg *Config, gvr schema.GroupVersionResource) ([]unstructured.Unstructured, error) {
-	namespaces := cfg.Namespaces()
-	if namespaces == nil {
-		list, err := cfg.Client.Dynamic.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return nil, err
+	rows := make([][]string, len(items))
+	for i, item := range items {
+		rows[i] = []string{
+			getString(item, "metadata", "namespace"),
+			getString(item, "metadata", "name"),
+			getString(item, "spec", "host"),
 		}
-		return list.Items, nil
 	}
-
-	var all []unstructured.Unstructured
-	for _, ns := range namespaces {
-		list, err := cfg.Client.Dynamic.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			log.Warn("Failed to list %s in namespace %s: %v", gvr.Resource, ns, err)
-			continue
-		}
-		all = append(all, list.Items...)
-	}
-	return all, nil
+	// A width for every column keeps the original byte format, which padded
+	// HOST to 50 characters.
+	return writeSimpleTable(outPath, []int{30, 40, 50}, []string{"NAMESPACE", "NAME", "HOST"}, rows, "No resources found\n")
 }
 
 func getString(obj unstructured.Unstructured, fields ...string) string {

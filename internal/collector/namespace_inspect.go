@@ -1,22 +1,15 @@
 package collector
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"helm.sh/helm/v4/pkg/action"
-	"helm.sh/helm/v4/pkg/release"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/genericiooptions"
 	"k8s.io/klog/v2"
 	kcmdutil "k8s.io/kubectl/pkg/cmd/util"
@@ -36,11 +29,9 @@ func (n *NamespaceInspect) Run(ctx context.Context, cfg *Config) error {
 	outDir := filepath.Join(cfg.BasePath, "namespace-inspect")
 	_ = os.MkdirAll(outDir, 0o755)
 
-	namespaces := n.resolveNamespaces(ctx, cfg)
+	namespaces := cfg.ResolveNamespaces(ctx)
 	if len(namespaces) == 0 {
-		log.Warn("No RHDH deployments or orchestrator components found in cluster")
-		_ = os.WriteFile(filepath.Join(outDir, "no-namespaces.txt"),
-			[]byte("No namespaces detected\n"), 0o644)
+		writeNoNamespaces(outDir)
 		return nil
 	}
 
@@ -52,139 +43,6 @@ func (n *NamespaceInspect) Run(ctx context.Context, cfg *Config) error {
 
 	log.Info("Namespace inspect collection completed.")
 	return nil
-}
-
-func (n *NamespaceInspect) resolveNamespaces(ctx context.Context, cfg *Config) []string {
-	targetNS := cfg.Namespaces()
-	if len(targetNS) > 0 {
-		log.Info("Inspecting targeted namespaces: %s", strings.Join(targetNS, ", "))
-		return targetNS
-	}
-
-	log.Info("Auto-detecting namespaces with RHDH deployments...")
-	nsSet := make(map[string]struct{})
-
-	n.detectHelmNamespaces(ctx, cfg, nsSet)
-	n.detectStandaloneNamespaces(ctx, cfg, nsSet)
-	n.detectOperatorNamespaces(ctx, cfg, nsSet)
-	n.detectCRNamespaces(ctx, cfg, nsSet)
-	n.addOrchestratorNamespaces(cfg, nsSet)
-
-	namespaces := make([]string, 0, len(nsSet))
-	for ns := range nsSet {
-		namespaces = append(namespaces, ns)
-	}
-	sort.Strings(namespaces)
-	return namespaces
-}
-
-func (n *NamespaceInspect) detectHelmNamespaces(_ context.Context, cfg *Config, nsSet map[string]struct{}) {
-	if cfg.HelmConfigFactory == nil && (cfg.Client == nil || cfg.Client.Config == nil) {
-		return
-	}
-	actionCfg, err := cfg.helmActionConfig("")
-	if err != nil {
-		return
-	}
-	listAction := action.NewList(actionCfg)
-	listAction.AllNamespaces = true
-
-	releases, err := listAction.Run()
-	if err != nil {
-		return
-	}
-
-	for _, rel := range releases {
-		acc, aErr := release.NewAccessor(rel)
-		if aErr != nil {
-			continue
-		}
-		chartName := strings.ToLower(chartNameFromAccessor(acc))
-		if strings.Contains(chartName, "backstage") || strings.Contains(chartName, "rhdh") || strings.Contains(chartName, "developer-hub") {
-			nsSet[acc.Namespace()] = struct{}{}
-		}
-	}
-}
-
-func (n *NamespaceInspect) detectStandaloneNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
-	client := cfg.Client.Clientset
-	deps, err := client.AppsV1().Deployments("").List(ctx, metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/managed-by=Helm",
-	})
-	if err != nil {
-		return
-	}
-
-	rdhPattern := []string{"backstage", "rhdh", "developer-hub"}
-	imagePattern := []string{"quay.io/rhdh", "registry.redhat.io/rhdh", "ghcr.io/backstage/backstage"}
-
-	for _, dep := range deps.Items {
-		labels := dep.Labels
-		if matchesAnyPattern(labels["helm.sh/chart"], rdhPattern) ||
-			matchesAnyPattern(labels["app.kubernetes.io/name"], rdhPattern) ||
-			matchesAnyPattern(labels["app.kubernetes.io/instance"], rdhPattern) ||
-			containsImagePattern(dep.Spec.Template.Spec.Containers, imagePattern) ||
-			containsImagePattern(dep.Spec.Template.Spec.InitContainers, imagePattern) {
-			nsSet[dep.Namespace] = struct{}{}
-		}
-	}
-}
-
-func (n *NamespaceInspect) detectOperatorNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
-	client := cfg.Client.Clientset
-	deps, err := client.AppsV1().Deployments("").List(ctx, metav1.ListOptions{
-		LabelSelector: "app=rhdh-operator",
-	})
-	if err != nil {
-		return
-	}
-	for _, dep := range deps.Items {
-		nsSet[dep.Namespace] = struct{}{}
-		log.Info("Auto-detected RHDH operator namespace: %s", dep.Namespace)
-	}
-}
-
-func (n *NamespaceInspect) detectCRNamespaces(ctx context.Context, cfg *Config, nsSet map[string]struct{}) {
-	dynClient := cfg.Client.Dynamic
-	if dynClient == nil {
-		return
-	}
-	version, err := cfg.Client.PreferredVersion("rhdh.redhat.com")
-	if err != nil {
-		return
-	}
-	gvr := schema.GroupVersionResource{
-		Group: "rhdh.redhat.com", Version: version, Resource: "backstages",
-	}
-	crs, err := dynClient.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return
-	}
-	for _, cr := range crs.Items {
-		nsSet[cr.GetNamespace()] = struct{}{}
-	}
-}
-
-func (n *NamespaceInspect) addOrchestratorNamespaces(cfg *Config, nsSet map[string]struct{}) {
-	nsFile := filepath.Join(cfg.BasePath, "orchestrator", "detected-namespaces.txt")
-	f, err := os.Open(nsFile)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-
-	log.Info("Adding orchestrator-related namespaces to inspection...")
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		ns := strings.TrimSpace(scanner.Text())
-		if ns == "" {
-			continue
-		}
-		if _, exists := nsSet[ns]; !exists {
-			nsSet[ns] = struct{}{}
-			log.Info("Added orchestrator namespace: %s", ns)
-		}
-	}
 }
 
 func (n *NamespaceInspect) runInspect(_ context.Context, cfg *Config, outDir string, namespaces []string) {
@@ -327,26 +185,4 @@ func (n *NamespaceInspect) writeSummary(cfg *Config, outDir string, namespaces [
 	fmt.Fprintf(&sb, "\nOutput directory: %s\n", outDir)
 
 	_ = os.WriteFile(filepath.Join(outDir, "inspection-summary.txt"), []byte(sb.String()), 0o644)
-}
-
-func matchesAnyPattern(value string, patterns []string) bool {
-	lower := strings.ToLower(value)
-	for _, p := range patterns {
-		if strings.Contains(lower, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsImagePattern(containers []corev1.Container, patterns []string) bool {
-	for _, c := range containers {
-		lower := strings.ToLower(c.Image)
-		for _, p := range patterns {
-			if strings.Contains(lower, p) {
-				return true
-			}
-		}
-	}
-	return false
 }

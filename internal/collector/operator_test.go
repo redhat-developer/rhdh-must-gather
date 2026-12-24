@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,8 +13,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestOperator_Name(t *testing.T) {
@@ -202,32 +206,6 @@ func TestOwnedOKPDeployments_IAOnly(t *testing.T) {
 	got := ownedOKPDeployments(deployments, "developer-hub", "developer-hub-uid", "backstage-developer-hub")
 	if len(got) != 0 {
 		t.Errorf("ownedOKPDeployments() returned %d workloads for an IA-only deployment", len(got))
-	}
-}
-
-func TestIsRHDHRelated(t *testing.T) {
-	tests := []struct {
-		label string
-		name  string
-		want  bool
-	}{
-		{"rhdh operator", "rhdh-operator.v1.5.0", true},
-		{"backstage operator", "backstage-operator.v1.0.0", true},
-		{"developer hub operator", "developer-hub-operator.v1.0.0", true},
-		{"case insensitive", "RHDH-Operator", true},
-		{"backstage in name", "my-Backstage-app", true},
-		{"unrelated operator", "some-other-operator", false},
-		{"cert manager", "cert-manager.v1.0.0", false},
-		{"empty string", "", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.label, func(t *testing.T) {
-			got := isRHDHRelated(tt.name)
-			if got != tt.want {
-				t.Errorf("isRHDHRelated(%q) = %v, want %v", tt.name, got, tt.want)
-			}
-		})
 	}
 }
 
@@ -511,11 +489,11 @@ func TestOperator_GatherOLM_WithOLM(t *testing.T) {
 		withAPIGroups("operators.coreos.com/v1alpha1"),
 		withDynamicObjs(
 			map[schema.GroupVersionResource]string{
-				csvGVR:            "ClusterServiceVersionList",
-				subscriptionGVR:   "SubscriptionList",
-				installPlanGVR:    "InstallPlanList",
-				operatorGroupGVR:  "OperatorGroupList",
-				catalogSourceGVR:  "CatalogSourceList",
+				csvGVR:           "ClusterServiceVersionList",
+				subscriptionGVR:  "SubscriptionList",
+				installPlanGVR:   "InstallPlanList",
+				operatorGroupGVR: "OperatorGroupList",
+				catalogSourceGVR: "CatalogSourceList",
 			},
 			csv,
 		),
@@ -1388,5 +1366,91 @@ func TestGetFieldAsString_NonMapIntermediate(t *testing.T) {
 	got := getFieldAsString(obj, "spec", "version")
 	if got != "" {
 		t.Errorf("getFieldAsString(non-map) = %q, want empty", got)
+	}
+}
+
+// TestOperator_GatherOperatorNamespaces_ListFailures pins the degraded
+// listing contract in both scoping modes: a failed listing is logged and the
+// operator collector continues without namespaces instead of failing.
+func TestOperator_GatherOperatorNamespaces_ListFailures(t *testing.T) {
+	failDeployments := func(cfg *Config) {
+		cfg.Client.Clientset.(*fakeclientset.Clientset).PrependReactor("list", "deployments",
+			func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("deployments down")
+			})
+	}
+
+	t.Run("cluster-wide", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := newTestConfig(t, dir)
+		failDeployments(cfg)
+
+		o := &Operator{}
+		outDir := filepath.Join(dir, "operator")
+		_ = os.MkdirAll(outDir, 0o755)
+		o.gatherOperatorNamespaces(context.Background(), cfg, outDir)
+
+		if _, err := os.Stat(filepath.Join(outDir, "all-deployments.txt")); err != nil {
+			t.Error("expected all-deployments.txt even when listing fails")
+		}
+	})
+
+	t.Run("target namespaces", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := newTestConfig(t, dir)
+		cfg.TargetNamespaces = []string{"rhdh-operator"}
+		failDeployments(cfg)
+
+		o := &Operator{}
+		outDir := filepath.Join(dir, "operator")
+		_ = os.MkdirAll(outDir, 0o755)
+		o.gatherOperatorNamespaces(context.Background(), cfg, outDir)
+
+		if _, err := os.Stat(filepath.Join(outDir, "all-deployments.txt")); err != nil {
+			t.Error("expected all-deployments.txt even when listing fails")
+		}
+	})
+}
+
+// TestOperator_GatherBackstageCRs_TargetNamespaces covers the scoped listing
+// path: with --namespaces set, CRs are listed per namespace via listDynamic
+// instead of the shared cluster-wide memo.
+func TestOperator_GatherBackstageCRs_TargetNamespaces(t *testing.T) {
+	dir := t.TempDir()
+
+	backstageGVR := schema.GroupVersionResource{
+		Group: "rhdh.redhat.com", Version: "v1alpha5", Resource: "backstages",
+	}
+	cr := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "rhdh.redhat.com/v1alpha5",
+			"kind":       "Backstage",
+			"metadata": map[string]any{
+				"name":      "my-backstage",
+				"namespace": "backstage-ns",
+			},
+		},
+	}
+
+	cfg := newTestConfig(t, dir,
+		withAPIGroups("rhdh.redhat.com/v1alpha5"),
+		withDynamicObjs(
+			map[schema.GroupVersionResource]string{backstageGVR: "BackstageList"},
+			cr,
+		),
+	)
+	cfg.TargetNamespaces = []string{"backstage-ns"}
+
+	o := &Operator{}
+	outDir := filepath.Join(dir, "operator")
+	_ = os.MkdirAll(outDir, 0o755)
+	o.gatherBackstageCRs(context.Background(), cfg, outDir)
+
+	if _, err := os.Stat(filepath.Join(outDir, "backstage-crs", "all-backstage-crs.txt")); err != nil {
+		t.Error("expected all-backstage-crs.txt from the scoped listing")
+	}
+	crDir := filepath.Join(outDir, "backstage-crs", "ns=backstage-ns", "my-backstage")
+	if _, err := os.Stat(filepath.Join(crDir, "my-backstage.yaml")); err != nil {
+		t.Error("expected CR YAML file from the scoped listing")
 	}
 }
